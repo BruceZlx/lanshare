@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ---------- 接收端 ----------
@@ -40,6 +41,50 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	if status == StatusPending {
 		go notifyUser("LanShare 收到传输请求",
 			fmt.Sprintf("%s 想发送 %s（%s）", req.From.Name, fileSummary(req.Files), humanSize(req.Total)))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": off.ID, "status": off.Status})
+}
+
+// handleTextReceive 处理对方发来的纯文本传输。
+func (s *Server) handleTextReceive(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From PeerSummary `json:"from"`
+		Text string      `json:"text"`
+	}
+	if !readJSON(w, r, &req, maxTextBytes+(64<<10)) {
+		return
+	}
+	if req.From.ID == "" || req.From.Name == "" {
+		writeErr(w, http.StatusBadRequest, "无效的发送方信息")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, "文本内容不能为空")
+		return
+	}
+	if len(req.Text) > maxTextBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文本超过 2 MB 上限")
+		return
+	}
+	status := StatusPending
+	if s.configSnapshot().AutoAccept {
+		status = StatusDone
+	}
+	off := s.offers.CreateText("in", req.From, req.Text, status)
+	if status == StatusDone {
+		s.hist.Add(HistoryEntry{
+			Kind:   KindText,
+			Dir:    "in",
+			Peer:   req.From.Name,
+			Text:   req.Text,
+			Total:  off.Total,
+			Status: StatusDone,
+		})
+		go notifyUser("LanShare 收到文本",
+			fmt.Sprintf("来自 %s：%s", req.From.Name, textPreview(req.Text, 60)))
+	} else {
+		go notifyUser("LanShare 收到文本请求",
+			fmt.Sprintf("%s 发来一段文本（%d 字）：%s", req.From.Name, utf8.RuneCountInString(req.Text), textPreview(req.Text, 40)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": off.ID, "status": off.Status})
 }
@@ -76,7 +121,16 @@ func (s *Server) handleOfferDismiss(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) decideOffer(w http.ResponseWriter, r *http.Request, target string) {
 	id := r.PathValue("id")
-	off, exists, swapped := s.offers.CompareAndSwapStatus(id, StatusPending, target, "")
+	var (
+		off     Offer
+		exists  bool
+		swapped bool
+	)
+	if target == StatusAccepted {
+		off, exists, swapped = s.offers.AcceptPending(id)
+	} else {
+		off, exists, swapped = s.offers.CompareAndSwapStatus(id, StatusPending, target, "")
+	}
 	if !exists {
 		writeErr(w, http.StatusNotFound, "传输不存在")
 		return
@@ -85,7 +139,19 @@ func (s *Server) decideOffer(w http.ResponseWriter, r *http.Request, target stri
 		writeErr(w, http.StatusConflict, "该请求当前状态为 "+off.Status)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": target})
+	if off.Kind == KindText && off.Status == StatusDone {
+		s.hist.Add(HistoryEntry{
+			Kind:   KindText,
+			Dir:    "in",
+			Peer:   off.Peer.Name,
+			Text:   off.Text,
+			Total:  off.Total,
+			Status: StatusDone,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": off.Status, "text": off.Text})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": off.Status})
 }
 
 // handleReceive 对方把文件（multipart 流）推过来，边收边落盘并汇报进度。
@@ -370,6 +436,80 @@ func (s *Server) handleSendTransfer(w http.ResponseWriter, r *http.Request) {
 	s.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: names(off.Files), Total: off.Total, Status: StatusDone})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// handleSendText 把纯文本直接发送到目标设备，等待对方确认或自动接收完成。
+func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Target string `json:"target"`
+		Text   string `json:"text"`
+	}
+	if !readJSON(w, r, &req, maxTextBytes+(64<<10)) {
+		return
+	}
+	peer, ok := s.peers.Get(req.Target)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "目标设备不在线或不存在")
+		return
+	}
+	if peer.Self {
+		writeErr(w, http.StatusBadRequest, "不能发送给本机")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, "文本内容不能为空")
+		return
+	}
+	if len(req.Text) > maxTextBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文本超过 2 MB 上限")
+		return
+	}
+	cfg := s.configSnapshot()
+	payload, _ := json.Marshal(map[string]any{
+		"from": PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
+		"text": req.Text,
+	})
+	var resp struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := s.postJSONContext(r.Context(), peer.BaseURL()+"/api/text", payload, &resp, 15*time.Second); err != nil {
+		if r.Context().Err() != nil {
+			writeErr(w, http.StatusRequestTimeout, "已取消发送")
+			return
+		}
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("无法连接 %s（%s:%d）: %v", peer.Name, peer.IP, peer.Port, err))
+		return
+	}
+	if resp.ID == "" {
+		writeErr(w, http.StatusBadGateway, "对方响应异常")
+		return
+	}
+	status := resp.Status
+	if status == StatusPending {
+		status = s.waitOfferDecision(r.Context(), peer, resp.ID, 130*time.Second)
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	if status == StatusAccepted {
+		status = StatusDone
+	}
+	histStatus := status
+	if histStatus != StatusDone && histStatus != StatusRejected {
+		histStatus = StatusFailed
+	}
+	s.hist.Add(HistoryEntry{
+		Kind:   KindText,
+		Dir:    "out",
+		Peer:   peer.Name,
+		Text:   req.Text,
+		Total:  int64(len(req.Text)),
+		Status: histStatus,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"offer": resp.ID, "status": status, "peer": peer.Name,
+	})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {

@@ -103,12 +103,16 @@ func (t *termUI) run() {
 			t.cmdList()
 		case "send", "s":
 			err = t.cmdSend(args)
+		case "text", "t":
+			err = t.cmdText(args)
 		case "add":
 			err = t.cmdAdd(args)
 		case "y", "yes":
-			t.cmdDecide(true)
+			t.cmdDecide(true, false)
+		case "c", "copy":
+			t.cmdCopy()
 		case "n", "no":
-			t.cmdDecide(false)
+			t.cmdDecide(false, false)
 		case "hist", "h":
 			t.cmdHist()
 		case "info", "i":
@@ -130,8 +134,10 @@ func (t *termUI) help() {
 	t.printf(`命令列表:
   list          附近设备列表
   send / s      发送文件（交互向导，或 send <序号|名称|IP> <路径...>）
+  text / t      发送文本（交互向导，或 text <序号|名称|IP> <文本内容>）
   add <ip:端口> 手动连接设备（搜索不到时使用）
-  y / n         接收 / 拒绝待收文件
+  y / n         接收 / 拒绝待收请求
+  c / copy      接收并复制待收文本，或复制最近收到的文本到剪贴板
   hist          传输历史
   info          本机信息
   q             退出
@@ -222,6 +228,109 @@ func (t *termUI) cmdSend(args []string) error {
 	return t.sendTo(peer, files, total)
 }
 
+func (t *termUI) cmdText(args []string) error {
+	peers := t.onlinePeers()
+	if len(peers) == 0 {
+		return fmt.Errorf("暂未发现在线设备，可先 add <ip:端口> 手动连接")
+	}
+	var peer Peer
+	var content string
+	if len(args) >= 2 {
+		p, err := t.matchPeer(args[0], peers)
+		if err != nil {
+			return err
+		}
+		peer = p
+		content = strings.Join(args[1:], " ")
+	} else {
+		t.printf("选择目标设备:\n")
+		for i, p := range peers {
+			t.printf("  %d. %s  %s:%d\n", i+1, p.Name, p.IP, p.Port)
+		}
+		sel, ok := t.readLine("设备序号（回车取消）:")
+		if !ok || sel == "" {
+			return fmt.Errorf("已取消")
+		}
+		p, err := t.matchPeer(sel, peers)
+		if err != nil {
+			return err
+		}
+		peer = p
+		line, ok := t.readLine("输入要发送的文本（回车取消）:")
+		if !ok || line == "" {
+			return fmt.Errorf("已取消")
+		}
+		content = line
+	}
+	return t.sendTextTo(peer, content)
+}
+
+func (t *termUI) sendTextTo(peer Peer, text string) error {
+	cfg := t.srv.configSnapshot()
+	payload, _ := json.Marshal(map[string]any{
+		"from": PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
+		"text": text,
+	})
+	t.printf("正在发送文本到 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
+	var resp struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := t.srv.postJSON(peer.BaseURL()+"/api/text", payload, &resp, 15*time.Second); err != nil {
+		return fmt.Errorf("无法连接对方: %v", err)
+	}
+	status := resp.Status
+	if status == StatusPending {
+		t.printf("已发送文本（%s），等待 %s 确认…\n", humanSize(int64(len(text))), peer.Name)
+		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, 130*time.Second)
+	}
+	switch status {
+	case StatusDone, StatusAccepted:
+		t.srv.hist.Add(HistoryEntry{Kind: KindText, Dir: "out", Peer: peer.Name, Text: text, Total: int64(len(text)), Status: StatusDone})
+		t.printf("✓ 文本已发送 → %s\n", peer.Name)
+		return nil
+	case StatusRejected:
+		t.srv.hist.Add(HistoryEntry{Kind: KindText, Dir: "out", Peer: peer.Name, Text: text, Total: int64(len(text)), Status: StatusRejected})
+		return fmt.Errorf("对方拒绝了该文本")
+	case StatusExpired, "":
+		return fmt.Errorf("对方长时间未确认，已超时")
+	default:
+		return fmt.Errorf("对方状态异常: %s", status)
+	}
+}
+
+func (t *termUI) cmdCopy() {
+	// 优先处理待确认的文本请求（接收并复制）
+	for _, o := range t.srv.offers.List() {
+		if o.Dir == "in" && o.Kind == KindText && o.Status == StatusPending {
+			t.cmdDecide(true, true)
+			return
+		}
+	}
+	// 否则复制最近一条已接收的文本
+	for _, o := range t.srv.offers.List() {
+		if o.Dir == "in" && o.Kind == KindText && o.Status == StatusDone && o.Text != "" {
+			if err := copyToClipboard(o.Text); err != nil {
+				t.printf("✗ 复制失败: %v\n", err)
+			} else {
+				t.printf("✓ 已复制来自「%s」的文本到剪贴板（%s）\n", o.Peer.Name, humanSize(o.Total))
+			}
+			return
+		}
+	}
+	for _, h := range t.srv.hist.List() {
+		if h.Kind == KindText && h.Dir == "in" && h.Text != "" {
+			if err := copyToClipboard(h.Text); err != nil {
+				t.printf("✗ 复制失败: %v\n", err)
+			} else {
+				t.printf("✓ 已复制来自「%s」的文本到剪贴板\n", h.Peer)
+			}
+			return
+		}
+	}
+	t.printf("当前没有可复制的文本\n")
+}
+
 func (t *termUI) cmdAdd(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("用法: add <ip[:端口]>")
@@ -239,7 +348,7 @@ func (t *termUI) cmdAdd(args []string) error {
 	return nil
 }
 
-func (t *termUI) cmdDecide(accept bool) {
+func (t *termUI) cmdDecide(accept bool, copyAfter bool) {
 	var target *Offer
 	for _, o := range t.srv.offers.List() {
 		if o.Dir != "in" || o.Status != StatusPending {
@@ -254,21 +363,39 @@ func (t *termUI) cmdDecide(accept bool) {
 		t.printf("当前没有待接收的请求\n")
 		return
 	}
-	status := StatusRejected
 	if accept {
-		status = StatusAccepted
-	}
-	_, _, swapped := t.srv.offers.CompareAndSwapStatus(target.ID, StatusPending, status, "")
-	if !swapped {
-		t.printf("该请求已被处理或已过期\n")
-		return
-	}
-	if accept {
+		off, _, swapped := t.srv.offers.AcceptPending(target.ID)
+		if !swapped {
+			t.printf("该请求已被处理或已过期\n")
+			return
+		}
+		if off.Kind == KindText {
+			t.srv.hist.Add(HistoryEntry{
+				Kind: KindText, Dir: "in", Peer: off.Peer.Name,
+				Text: off.Text, Total: off.Total, Status: StatusDone,
+			})
+			t.printf("✓ 已接收来自「%s」的文本:\n%s\n", off.Peer.Name, off.Text)
+			if copyAfter {
+				if err := copyToClipboard(off.Text); err != nil {
+					t.printf("✗ 复制到剪贴板失败: %v\n", err)
+				} else {
+					t.printf("✓ 已复制到系统剪贴板\n")
+				}
+			} else {
+				t.printf("  （提示：输入 copy 可复制到剪贴板）\n")
+			}
+			return
+		}
 		t.printf("✓ 已接受「%s」的传输（%s），等待对方开始发送…\n", target.Peer.Name, humanSize(target.Total))
 		if t.markTracked(target.ID) {
 			go t.trackReceive(target.ID)
 		}
 	} else {
+		_, _, swapped := t.srv.offers.CompareAndSwapStatus(target.ID, StatusPending, StatusRejected, "")
+		if !swapped {
+			t.printf("该请求已被处理或已过期\n")
+			return
+		}
 		t.printf("已拒绝「%s」的传输请求\n", target.Peer.Name)
 	}
 }
@@ -286,7 +413,9 @@ func (t *termUI) cmdHist() {
 			arrow = "←"
 		}
 		name := "(无文件)"
-		if len(h.Files) > 0 {
+		if h.Kind == KindText {
+			name = "[文本] " + textPreview(h.Text, 40)
+		} else if len(h.Files) > 0 {
 			name = filepath.Base(h.Files[0])
 			if len(h.Files) > 1 {
 				name = fmt.Sprintf("%s 等 %d 个文件", name, len(h.Files))
@@ -464,9 +593,13 @@ func (t *termUI) watchIncoming() {
 		}
 		for _, o := range t.srv.offers.List() {
 			switch {
+			case o.Dir == "in" && o.Kind == KindText && o.Status == StatusPending && t.markNoticed(o.ID):
+				t.printf("\n💬 收到来自「%s」的文本（%s）：%s\n   输入 y 接收 / c 接收并复制 / n 拒绝\n\n", o.Peer.Name, humanSize(o.Total), textPreview(o.Text, 80))
+			case o.Dir == "in" && o.Kind == KindText && o.Status == StatusDone && t.markNoticed(o.ID):
+				t.printf("\n💬 已自动接收来自「%s」的文本:\n%s\n   （输入 copy 可复制到剪贴板）\n\n", o.Peer.Name, o.Text)
 			case o.Dir == "in" && o.Status == StatusPending && t.markNoticed(o.ID):
 				t.printf("\n📥 收到来自「%s」的传输请求：%s（%s）\n   输入 y 接收 / n 拒绝\n\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total))
-			case o.Dir == "in" && (o.Status == StatusAccepted || o.Status == StatusReceiving) && t.markTracked(o.ID):
+			case o.Dir == "in" && o.Kind != KindText && (o.Status == StatusAccepted || o.Status == StatusReceiving) && t.markTracked(o.ID):
 				go t.trackReceive(o.ID)
 			}
 		}

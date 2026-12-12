@@ -340,6 +340,113 @@ main { max-width: 1120px; margin: 0 auto; padding: 8px 28px 64px; }
 }
 .manual-row input:focus { border-color: var(--accent); outline: none; }
 
+/* Mode switcher (Files / Text) */
+.mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.mode-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.mode-tab:hover { color: var(--text); }
+.mode-tab.active {
+  background: var(--bg-card);
+  color: var(--accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+/* Text send panel */
+.text-input {
+  width: 100%;
+  min-height: 158px;
+  max-height: 360px;
+  resize: vertical;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  padding: 13px 14px;
+  color: var(--text);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
+  transition: border-color .15s, box-shadow .15s;
+}
+.text-input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.text-input::placeholder { color: var(--text-dim); opacity: 0.78; }
+.text-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.text-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.text-toolbar-actions { display: flex; align-items: center; gap: 8px; }
+.shortcut-hint { font-size: 11.5px; color: var(--text-dim); opacity: 0.85; }
+
+/* Received text content box */
+.offer-text-box {
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+  user-select: text;
+}
+.offer-text-box.pending-preview {
+  max-height: 88px;
+  opacity: 0.86;
+  border-style: dashed;
+}
+.kind-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.btn.copied-ok {
+  border-color: var(--green) !important;
+  background: var(--green-soft) !important;
+  color: var(--green) !important;
+}
+
 /* Dropzone */
 #dropzone {
   border: 2px dashed var(--border-strong);

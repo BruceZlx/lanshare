@@ -25,6 +25,11 @@ const (
 	StatusRejected  = "rejected"
 	StatusFailed    = "failed"
 	StatusExpired   = "expired"
+
+	KindFile = "file"
+	KindText = "text"
+
+	maxTextBytes = 2 << 20 // 单次文本传输上限 2 MB
 )
 
 type PeerSummary struct {
@@ -40,9 +45,11 @@ type OfferFile struct {
 
 type Offer struct {
 	ID       string      `json:"id"`
-	Dir      string      `json:"dir"` // in: 接收 / out: 发送
+	Kind     string      `json:"kind,omitempty"` // file | text
+	Dir      string      `json:"dir"`            // in: 接收 / out: 发送
 	Peer     PeerSummary `json:"peer"`
-	Files    []OfferFile `json:"files"`
+	Files    []OfferFile `json:"files,omitempty"`
+	Text     string      `json:"text,omitempty"`
 	Total    int64       `json:"total"`
 	Received int64       `json:"received"`
 	Status   string      `json:"status"`
@@ -74,7 +81,7 @@ func (s *OfferStore) CreateWithID(id, dir string, peer PeerSummary, files []Offe
 	copy(filesCopy, files)
 	now := time.Now().Unix()
 	o := &Offer{
-		ID: id, Dir: dir, Peer: peer, Files: filesCopy, Total: total,
+		ID: id, Kind: KindFile, Dir: dir, Peer: peer, Files: filesCopy, Total: total,
 		Status: status, Created: now, Updated: now,
 	}
 	s.mu.Lock()
@@ -86,6 +93,47 @@ func (s *OfferStore) CreateWithID(id, dir string, peer PeerSummary, files []Offe
 
 func (s *OfferStore) Create(dir string, peer PeerSummary, files []OfferFile, total int64, status string) *Offer {
 	return s.CreateWithID(randomID(), dir, peer, files, total, status)
+}
+
+func (s *OfferStore) CreateText(dir string, peer PeerSummary, text, status string) *Offer {
+	now := time.Now().Unix()
+	total := int64(len(text))
+	var recv int64
+	if status == StatusDone {
+		recv = total
+	}
+	o := &Offer{
+		ID: randomID(), Kind: KindText, Dir: dir, Peer: peer,
+		Text: text, Total: total, Received: recv,
+		Status: status, Created: now, Updated: now,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byID[o.ID] = o
+	cp := cloneOffer(o)
+	return &cp
+}
+
+// AcceptPending 原子接受一个待确认传输单：文件类型转为 accepted，文本类型直接转为 done。
+func (s *OfferStore) AcceptPending(id string) (Offer, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.byID[id]
+	if !ok {
+		return Offer{}, false, false
+	}
+	if o.Status != StatusPending {
+		return cloneOffer(o), true, false
+	}
+	if o.Kind == KindText {
+		o.Status = StatusDone
+		o.Received = o.Total
+	} else {
+		o.Status = StatusAccepted
+	}
+	o.Error = ""
+	o.Updated = time.Now().Unix()
+	return cloneOffer(o), true, true
 }
 
 func (s *OfferStore) Snapshot(id string) (Offer, bool) {
@@ -227,9 +275,11 @@ func (s *OfferStore) List() []Offer {
 // ---------- 传输历史 ----------
 
 type HistoryEntry struct {
+	Kind   string   `json:"kind,omitempty"` // file | text
 	Dir    string   `json:"dir"`
 	Peer   string   `json:"peer"`
-	Files  []string `json:"files"`
+	Files  []string `json:"files,omitempty"`
+	Text   string   `json:"text,omitempty"`
 	Total  int64    `json:"total"`
 	Status string   `json:"status"`
 	Time   int64    `json:"time"`
@@ -354,6 +404,18 @@ func uniquePath(path string) string {
 			return cand
 		}
 	}
+}
+
+func textPreview(s string, maxRunes int) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
 }
 
 func fileSummary(files []OfferFile) string {

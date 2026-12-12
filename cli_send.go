@@ -77,22 +77,67 @@ func collectSendFiles(paths []string) ([]sendFile, int64, error) {
 	return list, total, nil
 }
 
-// cliSend 提供 `lanshare send -to <名称|IP[:端口]> 文件...` 的命令行发送能力。
+// cliSend 提供 `lanshare send -to <名称|IP[:端口]> [-text 文本 | 文件...]` 的命令行发送能力。
 func cliSend(args []string) error {
 	fl := flag.NewFlagSet("send", flag.ExitOnError)
 	to := fl.String("to", "", "目标设备：设备名称 或 IP[:端口]（端口默认 8612）")
+	text := fl.String("text", "", "直接发送纯文本内容")
 	wait := fl.Int("wait", 90, "等待对方确认的最长秒数")
 	fl.Usage = func() {
-		fmt.Fprintf(fl.Output(), "用法: lanshare send -to <名称|IP[:端口]> 文件/文件夹...\n\n参数:\n")
+		fmt.Fprintf(fl.Output(), "用法: lanshare send -to <名称|IP[:端口]> [-text 文本 | 文件/文件夹...]\n\n参数:\n")
 		fl.PrintDefaults()
 	}
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
 	files := fl.Args()
-	if *to == "" || len(files) == 0 {
+	if *to == "" || (*text == "" && len(files) == 0) {
 		fl.Usage()
-		return errors.New("缺少 -to 或文件参数")
+		return errors.New("缺少 -to 或 -text / 文件参数")
+	}
+
+	if *text != "" {
+		base, peerName, err := resolveTarget(*to, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("目标设备: %s (%s)\n", peerName, base)
+		client := &http.Client{Transport: &http.Transport{
+			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		}}
+		payload, _ := json.Marshal(map[string]any{
+			"from": PeerSummary{ID: "cli-" + randomID(), Name: defaultName(), OS: runtime.GOOS + "/" + runtime.GOARCH},
+			"text": *text,
+		})
+		var resp struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := doJSON(client, "POST", base+"/api/text", payload, &resp); err != nil {
+			return fmt.Errorf("对方无响应: %v", err)
+		}
+		if resp.Status == StatusPending {
+			fmt.Printf("已发送文本（%s），等待对方确认…\n", humanSize(int64(len(*text))))
+			deadline := time.Now().Add(time.Duration(*wait) * time.Second)
+			for resp.Status == StatusPending && time.Now().Before(deadline) {
+				time.Sleep(time.Second)
+				var off Offer
+				if err := doJSON(client, "GET", base+"/api/offer/"+url.PathEscape(resp.ID), nil, &off); err == nil && off.Status != "" {
+					resp.Status = off.Status
+				}
+			}
+		}
+		switch resp.Status {
+		case StatusDone, StatusAccepted:
+			fmt.Println("文本发送成功")
+			return nil
+		case StatusRejected:
+			return errors.New("对方拒绝了该文本")
+		case StatusExpired:
+			return errors.New("对方长时间未确认，已超时")
+		default:
+			return fmt.Errorf("对方状态异常: %s", resp.Status)
+		}
 	}
 
 	list, total, err := collectSendFiles(files)

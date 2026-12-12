@@ -7,20 +7,28 @@ const I18N = {
     connected: '已连接', reconnecting: '重连中…',
     autoShort: '自动接收',
     devices: '附近设备', discovering: '自动发现中',
-    send: '发送文件', incoming: '活跃传输', history: '传输历史',
+    send: '发送文件', sendTextTab: '发送文本', incoming: '活跃传输', history: '传输历史',
     settings: '设置', searching: '正在搜索局域网设备…',
     onlySelfHint: '在同一局域网的其他设备上启动 LanShare，即可自动出现在此处',
     dropHint: '将文件或文件夹拖到这里',
     dropSub: '支持多文件与整个文件夹，保留原始目录结构',
     chooseFiles: '选择文件', chooseFolder: '选择文件夹',
+    textPlaceholder: '输入或粘贴要发送的文本、链接、代码片段…',
+    textShortcut: 'Ctrl/⌘ + Enter 发送',
+    paste: '粘贴', pasteFail: '无法读取剪贴板，请直接按 Ctrl/⌘+V 粘贴',
     clearAll: '清空', clearHistory: '清空记录',
-    sendToNone: '请先在左侧选择目标设备', sendTo: '发送到 ', cancel: '取消',
+    sendToNone: '请先在左侧选择目标设备', sendTo: '发送到 ', sendTextTo: '发送文本到 ', cancel: '取消',
     connect: '连接', connecting: '连接中…',
     manualHint: '搜索不到设备？输入对方 IP:端口 手动连接：',
     deviceName: '设备名称', downloadDir: '保存目录',
     autoAcceptTitle: '自动接收',
-    autoAccept: '不询问确认，收到文件直接保存到本地',
-    save: '保存', copy: '复制', copied: '已复制', copyFail: '复制失败，请手动选中复制',
+    autoAccept: '不询问确认，收到文件或文本直接接收',
+    save: '保存', copy: '复制', copyTextBtn: '复制文本', copied: '已复制', copyFail: '复制失败，请手动选中复制',
+    acceptAndCopy: '接受并复制', acceptedAndCopied: '已接受并复制到剪贴板',
+    textTag: '文本', noText: '请先输入要发送的文本内容',
+    textTooLarge: '文本不能超过 2 MB',
+    textMeta: (chars, size) => `${chars} 字 · ${size}`,
+    textCount: (chars) => `${chars} 字`,
     thisDevice: '本机', offline: '离线', manual: '手动',
     selfAddrHint: '在其他设备上输入以下地址，可手动连接本机：',
     noHistory: '暂无传输记录',
@@ -28,7 +36,7 @@ const I18N = {
     preparing: '正在等待对方确认…', sendingNow: '正在发送…',
     rejected: '对方拒绝了本次传输', expired: '对方长时间未确认，已超时',
     cancelled: '已取消发送',
-    sendOk: '发送成功', sendFail: '发送失败：',
+    sendOk: '发送成功', sendTextOk: '文本已发送', sendFail: '发送失败：',
     filesCount: (n) => `${n} 个文件`,
     queueSummary: (n, size) => `已选 ${n} 个文件 · 共 ${size}`,
     histMore: (first, n) => `${first} 等 ${n} 项`,
@@ -47,20 +55,28 @@ const I18N = {
     connected: 'Online', reconnecting: 'Reconnecting…',
     autoShort: 'Auto',
     devices: 'Nearby Devices', discovering: 'Discovering',
-    send: 'Send Files', incoming: 'Active Transfers', history: 'History',
+    send: 'Send Files', sendTextTab: 'Send Text', incoming: 'Active Transfers', history: 'History',
     settings: 'Settings', searching: 'Searching for LAN devices…',
     onlySelfHint: 'Run LanShare on another device on the same LAN to discover it automatically',
     dropHint: 'Drag files or folders here',
     dropSub: 'Supports multiple files and folders while keeping directory structure',
     chooseFiles: 'Choose Files', chooseFolder: 'Choose Folder',
+    textPlaceholder: 'Type or paste text, links, or snippets to send…',
+    textShortcut: 'Ctrl/⌘ + Enter to send',
+    paste: 'Paste', pasteFail: 'Unable to read clipboard; press Ctrl/⌘+V to paste',
     clearAll: 'Clear', clearHistory: 'Clear History',
-    sendToNone: 'Select a target device first', sendTo: 'Send to ', cancel: 'Cancel',
+    sendToNone: 'Select a target device first', sendTo: 'Send to ', sendTextTo: 'Send text to ', cancel: 'Cancel',
     connect: 'Connect', connecting: 'Connecting…',
     manualHint: 'Can’t find a device? Enter peer IP:port to connect manually:',
     deviceName: 'Device Name', downloadDir: 'Download Directory',
     autoAcceptTitle: 'Auto Accept',
-    autoAccept: 'Save incoming files directly without prompting',
-    save: 'Save', copy: 'Copy', copied: 'Copied', copyFail: 'Copy failed, please copy manually',
+    autoAccept: 'Receive incoming files and text directly without prompting',
+    save: 'Save', copy: 'Copy', copyTextBtn: 'Copy Text', copied: 'Copied', copyFail: 'Copy failed, please copy manually',
+    acceptAndCopy: 'Accept & Copy', acceptedAndCopied: 'Accepted and copied to clipboard',
+    textTag: 'Text', noText: 'Enter some text to send first',
+    textTooLarge: 'Text exceeds 2 MB limit',
+    textMeta: (chars, size) => `${chars} chars · ${size}`,
+    textCount: (chars) => `${chars} chars`,
     thisDevice: 'This device', offline: 'offline', manual: 'manual',
     selfAddrHint: 'Enter this address on other devices to connect manually:',
     noHistory: 'No transfers yet',
@@ -68,7 +84,7 @@ const I18N = {
     preparing: 'Waiting for peer approval…', sendingNow: 'Sending…',
     rejected: 'The peer rejected this transfer', expired: 'The peer did not respond in time',
     cancelled: 'Transfer cancelled',
-    sendOk: 'Sent successfully', sendFail: 'Send failed: ',
+    sendOk: 'Sent successfully', sendTextOk: 'Text sent', sendFail: 'Send failed: ',
     filesCount: (n) => `${n} file${n > 1 ? 's' : ''}`,
     queueSummary: (n, size) => `${n} file${n > 1 ? 's' : ''} · ${size}`,
     histMore: (first, n) => `${first} and ${n - 1} more`,
@@ -95,6 +111,7 @@ const state = {
   offers: [],
   history: [],
   selected: null,
+  sendMode: 'file',   // 'file' | 'text'
   files: [],          // {file: File, rel: string}
   offerSpeed: {},     // id -> {t, bytes, speed}
   xhr: null,
@@ -217,6 +234,8 @@ function applyI18n() {
   });
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
   $('#lang').value = state.lang;
+  $('#text-input').placeholder = t('textPlaceholder');
+  updateTextMeta();
   renderConnection();
   renderFileList();
   renderPeers();
@@ -389,6 +408,32 @@ function renderPeers() {
   updateSendButton();
 }
 
+function utf8ByteLength(str) {
+  return new TextEncoder().encode(str || '').length;
+}
+
+function charCount(str) {
+  return [...(str || '')].length;
+}
+
+function setSendMode(mode) {
+  state.sendMode = mode === 'text' ? 'text' : 'file';
+  $('#tab-file').classList.toggle('active', state.sendMode === 'file');
+  $('#tab-file').setAttribute('aria-selected', String(state.sendMode === 'file'));
+  $('#tab-text').classList.toggle('active', state.sendMode === 'text');
+  $('#tab-text').setAttribute('aria-selected', String(state.sendMode === 'text'));
+  $('#file-panel').classList.toggle('hidden', state.sendMode !== 'file');
+  $('#text-panel').classList.toggle('hidden', state.sendMode !== 'text');
+  updateSendButton();
+  if (state.sendMode === 'text') $('#text-input').focus();
+}
+
+function updateTextMeta() {
+  const val = $('#text-input').value || '';
+  const bytes = utf8ByteLength(val);
+  $('#text-meta').textContent = t('textMeta', charCount(val), fmtSize(bytes));
+}
+
 function updateSendButton() {
   const btn = $('#btn-send');
   const pill = $('#selected-pill');
@@ -401,6 +446,12 @@ function updateSendButton() {
   }
   if (sending || state.xhr) {
     btn.disabled = true;
+    return;
+  }
+  if (state.sendMode === 'text') {
+    const hasText = ($('#text-input').value || '').trim().length > 0;
+    btn.disabled = !peer || !hasText;
+    btn.textContent = peer ? `${t('sendTextTo')}${peer.name}` : t('sendToNone');
     return;
   }
   btn.disabled = !peer || !state.files.length;
@@ -425,11 +476,20 @@ function offerSpeed(id, now, total) {
   return speed;
 }
 
+function flashCopied(btn, originalText) {
+  btn.classList.add('copied-ok');
+  btn.textContent = `${t('copied')} ✓`;
+  setTimeout(() => {
+    btn.classList.remove('copied-ok');
+    btn.textContent = originalText;
+  }, 1800);
+}
+
 function renderOffers() {
   const card = $('#incoming-card');
   const box = $('#offers');
   const list = state.offers.filter((o) => o.dir === 'in' || o.status === 'sending');
-  const sig = state.lang + ':' + JSON.stringify(list.map((o) => [o.id, o.status, o.received, o.error]));
+  const sig = state.lang + ':' + JSON.stringify(list.map((o) => [o.id, o.kind, o.status, o.received, o.error, (o.text || '').length]));
   const shouldBeVisible = list.length > 0;
   const isVisible = !card.classList.contains('hidden');
   if (renderCache.offers === sig && isVisible === shouldBeVisible) return;
@@ -445,17 +505,28 @@ function renderOffers() {
   }
 
   for (const o of list) {
+    const isText = o.kind === 'text';
     const now = performance.now() / 1000;
-    const speed = (o.status === 'receiving' || o.status === 'sending')
+    const speed = (!isText && (o.status === 'receiving' || o.status === 'sending'))
       ? offerSpeed(o.id, now, o.received) : 0;
     const pct = o.total > 0 ? Math.min(100, (o.received / o.total) * 100) : (o.status === 'done' ? 100 : 0);
-    const arrow = o.dir === 'in' ? '↓' : '↑';
+    const arrow = isText ? 'T' : (o.dir === 'in' ? '↓' : '↑');
     const dirClass = o.dir === 'in' ? 'in' : 'out';
     const files = o.files || [];
-    const title = o.dir === 'in'
-      ? `${escapeHtml(t('from'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`
-      : `${escapeHtml(t('to'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`;
-    const showBar = ['receiving', 'sending', 'done'].includes(o.status);
+
+    let title;
+    let sub;
+    if (isText) {
+      title = `${escapeHtml(t('from'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · <span class="kind-badge">${escapeHtml(t('textTag'))}</span> ${escapeHtml(t('textCount', charCount(o.text)))} (${fmtSize(o.total)})`;
+      sub = fmtTime(o.created);
+    } else {
+      title = o.dir === 'in'
+        ? `${escapeHtml(t('from'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`
+        : `${escapeHtml(t('to'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`;
+      sub = `${files.map((f) => f.name).slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`;
+    }
+
+    const showBar = !isText && ['receiving', 'sending', 'done'].includes(o.status);
     const bar = showBar ? `
       <div class="offer-progress">
         <div class="progress"><div class="bar ${o.status === 'done' ? 'done' : ''}" style="width:${o.status === 'done' ? 100 : pct.toFixed(1)}%"></div></div>
@@ -464,35 +535,80 @@ function renderOffers() {
           <span>${o.status === 'done' ? '100%' : `${pct.toFixed(0)}%`}</span>
         </div>
       </div>` : '';
+    const textBox = isText && o.text && (o.status === 'done' || o.status === 'pending')
+      ? `<pre class="offer-text-box ${o.status === 'pending' ? 'pending-preview' : ''}">${escapeHtml(o.text)}</pre>`
+      : '';
     const err = o.error ? `<div class="error">${escapeHtml(o.error)}</div>` : '';
     const canDismiss = ['done', 'failed', 'rejected', 'expired'].includes(o.status);
     const el = document.createElement('div');
     el.className = 'offer' + (o.status === 'pending' ? ' is-pending' : '');
+
+    let sideActions = '';
+    if (o.status === 'pending' && isText) {
+      sideActions = `
+        <button class="btn tiny primary" type="button" data-act="accept-copy">${escapeHtml(t('acceptAndCopy'))}</button>
+        <button class="btn tiny ghost" type="button" data-act="accept">${escapeHtml(t('accept'))}</button>
+        <button class="btn tiny danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
+    } else if (o.status === 'pending') {
+      sideActions = `
+        <button class="btn tiny primary" type="button" data-act="accept">${escapeHtml(t('accept'))} ✓</button>
+        <button class="btn tiny danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
+    } else if (isText && o.status === 'done' && o.text) {
+      sideActions = `<button class="btn tiny" type="button" data-act="copy">${escapeHtml(t('copyTextBtn'))}</button>`;
+    }
+
     el.innerHTML = `
       <div class="dir ${dirClass}">${arrow}</div>
       <div class="offer-main">
         <div class="offer-title">${title}</div>
-        <div class="offer-sub">${escapeHtml(files.map((f) => f.name).slice(0, 3).join(', '))}${files.length > 3 ? ` +${files.length - 3}` : ''}</div>
+        <div class="offer-sub">${escapeHtml(sub)}</div>
         ${err}
       </div>
       <div class="offer-side">
-        ${o.status === 'pending' ? `
-          <button class="btn tiny primary" type="button" data-act="accept">${escapeHtml(t('accept'))} ✓</button>
-          <button class="btn tiny danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>` : ''}
+        ${sideActions}
         <span class="status-chip ${escapeHtml(o.status)}">${escapeHtml(t(STATUS_I18N[o.status] || o.status))}</span>
         ${canDismiss ? `<button class="peer-rm" type="button" data-act="dismiss" title="${escapeHtml(t('dismissTip'))}">✕</button>` : ''}
       </div>
+      ${textBox}
       ${bar}`;
+
     if (o.status === 'pending') {
+      const acceptCopyBtn = el.querySelector('[data-act=accept-copy]');
+      if (acceptCopyBtn) {
+        acceptCopyBtn.addEventListener('click', async () => {
+          try {
+            const res = await api(`/api/offer/${encodeURIComponent(o.id)}/accept`, { method: 'POST' });
+            const copied = await copyText(res.text ?? o.text ?? '');
+            toast(copied ? t('acceptedAndCopied') : t('copyFail'), copied ? 'success' : 'error');
+          } catch (e) {
+            toast(e.message, 'error');
+          }
+          refresh();
+          refreshHistory();
+        });
+      }
       el.querySelector('[data-act=accept]').addEventListener('click', async () => {
         try { await api(`/api/offer/${encodeURIComponent(o.id)}/accept`, { method: 'POST' }); }
         catch (e) { toast(e.message, 'error'); }
         refresh();
+        refreshHistory();
       });
       el.querySelector('[data-act=reject]').addEventListener('click', async () => {
         try { await api(`/api/offer/${encodeURIComponent(o.id)}/reject`, { method: 'POST' }); }
         catch (e) { toast(e.message, 'error'); }
         refresh();
+      });
+    }
+    const copyBtn = el.querySelector('[data-act=copy]');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyText(o.text || '');
+        if (ok) {
+          flashCopied(copyBtn, t('copyTextBtn'));
+          toast(t('copied'), 'success');
+        } else {
+          toast(t('copyFail'), 'error');
+        }
       });
     }
     if (canDismiss) {
@@ -524,19 +640,45 @@ function renderHistory() {
   }
   box.innerHTML = '';
   for (const h of state.history) {
+    const isText = h.kind === 'text';
     const files = h.files || [];
-    const firstRaw = files[0] || '';
-    const firstName = basename(firstRaw);
-    const label = files.length <= 1 ? firstName : t('histMore', firstName, files.length);
     const el = document.createElement('div');
     el.className = `hist-item ${escapeHtml(h.status)}`;
-    el.innerHTML = `
-      <div class="dir ${h.dir === 'in' ? 'in' : 'out'}">${h.dir === 'in' ? '↓' : '↑'}</div>
-      <div class="h-main">
-        <div class="h-title" title="${escapeHtml(files.join('\n'))}">${escapeHtml(label)}</div>
-        <div class="h-sub">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${fmtSize(h.total)} · ${fmtTime(h.time)}</div>
-      </div>
-      <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
+    if (isText) {
+      const preview = String(h.text || '').replace(/\s+/g, ' ').trim();
+      const short = preview.length > 90 ? preview.slice(0, 90) + '…' : preview;
+      el.innerHTML = `
+        <div class="dir ${h.dir === 'in' ? 'in' : 'out'}">T</div>
+        <div class="h-main">
+          <div class="h-title" title="${escapeHtml(h.text || '')}"><span class="kind-badge">${escapeHtml(t('textTag'))}</span>${escapeHtml(short)}</div>
+          <div class="h-sub">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${escapeHtml(t('textCount', charCount(h.text)))} · ${fmtTime(h.time)}</div>
+        </div>
+        ${h.text ? `<button class="btn tiny ghost" type="button" data-hcopy="1">${escapeHtml(t('copy'))}</button>` : ''}
+        <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
+      const copyBtn = el.querySelector('[data-hcopy]');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          const ok = await copyText(h.text || '');
+          if (ok) {
+            flashCopied(copyBtn, t('copy'));
+            toast(t('copied'), 'success');
+          } else {
+            toast(t('copyFail'), 'error');
+          }
+        });
+      }
+    } else {
+      const firstRaw = files[0] || '';
+      const firstName = basename(firstRaw);
+      const label = files.length <= 1 ? firstName : t('histMore', firstName, files.length);
+      el.innerHTML = `
+        <div class="dir ${h.dir === 'in' ? 'in' : 'out'}">${h.dir === 'in' ? '↓' : '↑'}</div>
+        <div class="h-main">
+          <div class="h-title" title="${escapeHtml(files.join('\n'))}">${escapeHtml(label)}</div>
+          <div class="h-sub">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${fmtSize(h.total)} · ${fmtTime(h.time)}</div>
+        </div>
+        <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
+    }
     box.appendChild(el);
   }
 }
@@ -649,6 +791,10 @@ async function send() {
   if (sending || state.xhr) return;
   const peer = getSelectedOnlinePeer();
   if (!peer) { toast(t('sendToNone'), 'error'); return; }
+  if (state.sendMode === 'text') {
+    await sendText(peer);
+    return;
+  }
   if (!state.files.length) { toast(t('noFiles'), 'error'); return; }
 
   sending = true;
@@ -692,6 +838,57 @@ async function send() {
     sending = false;
     state.prepCtrl = null;
     updateSendButton();
+  }
+}
+
+async function sendText(peer) {
+  const input = $('#text-input');
+  const content = input.value || '';
+  if (!content.trim()) { toast(t('noText'), 'error'); return; }
+  if (utf8ByteLength(content) > 2 * 1024 * 1024) { toast(t('textTooLarge'), 'error'); return; }
+
+  sending = true;
+  const btn = $('#btn-send');
+  btn.disabled = true;
+  btn.textContent = t('preparing');
+  showProgress(t('preparing'), 0, 'indeterminate');
+
+  const ctrl = new AbortController();
+  state.prepCtrl = ctrl;
+  $('#btn-cancel').onclick = () => ctrl.abort();
+
+  try {
+    const res = await api('/api/send/text', {
+      method: 'POST',
+      signal: ctrl.signal,
+      body: JSON.stringify({ target: peer.id, text: content }),
+    });
+    state.prepCtrl = null;
+    if (res.status === 'done' || res.status === 'accepted') {
+      showProgress(`100% · ${t('sendTextOk')}`, 100, 'done');
+      toast(t('sendTextOk'), 'success');
+      input.value = '';
+      updateTextMeta();
+      refreshHistory();
+      setTimeout(hideProgress, 800);
+    } else {
+      hideProgress();
+      toast(res.status === 'rejected' ? t('rejected') : t('expired'), 'error');
+      refreshHistory();
+    }
+  } catch (e) {
+    state.prepCtrl = null;
+    hideProgress();
+    if (e.name === 'AbortError') {
+      toast(t('cancelled'));
+    } else {
+      toast(t('sendFail') + e.message, 'error');
+    }
+  } finally {
+    sending = false;
+    state.prepCtrl = null;
+    updateSendButton();
+    refresh();
   }
 }
 
@@ -880,6 +1077,43 @@ function init() {
   $('#btn-clear-files').addEventListener('click', () => {
     state.files = [];
     renderFileList();
+  });
+
+  $('#tab-file').addEventListener('click', () => setSendMode('file'));
+  $('#tab-text').addEventListener('click', () => setSendMode('text'));
+  $('#text-input').addEventListener('input', () => {
+    updateTextMeta();
+    updateSendButton();
+  });
+  $('#text-input').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      send();
+    }
+  });
+  $('#btn-clear-text').addEventListener('click', () => {
+    $('#text-input').value = '';
+    updateTextMeta();
+    updateSendButton();
+    $('#text-input').focus();
+  });
+  $('#btn-paste-text').addEventListener('click', async () => {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      toast(t('pasteFail'), 'error');
+      return;
+    }
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip) {
+        const input = $('#text-input');
+        input.value = input.value ? `${input.value}\n${clip}` : clip;
+        updateTextMeta();
+        updateSendButton();
+        input.focus();
+      }
+    } catch (_) {
+      toast(t('pasteFail'), 'error');
+    }
   });
 
   $('#btn-send').addEventListener('click', send);

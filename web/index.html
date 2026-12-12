@@ -80,32 +80,56 @@
 
     <div class="card" id="send-card">
       <div class="card-head">
-        <h2 data-i18n="send">发送文件</h2>
+        <div class="mode-tabs" role="tablist" aria-label="Send mode">
+          <button id="tab-file" class="mode-tab active" type="button" role="tab" aria-selected="true" data-mode="file">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span data-i18n="send">发送文件</span>
+          </button>
+          <button id="tab-text" class="mode-tab" type="button" role="tab" aria-selected="false" data-mode="text">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span data-i18n="sendTextTab">发送文本</span>
+          </button>
+        </div>
         <span id="selected-pill" class="target-pill hidden"></span>
       </div>
-      <div id="dropzone" tabindex="0" role="button" aria-label="Drop files or click to choose">
-        <div class="dz-icon-wrap">
-          <svg viewBox="0 0 24 24" class="dz-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
+
+      <div id="file-panel">
+        <div id="dropzone" tabindex="0" role="button" aria-label="Drop files or click to choose">
+          <div class="dz-icon-wrap">
+            <svg viewBox="0 0 24 24" class="dz-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <div class="dz-hint" data-i18n="dropHint">将文件或文件夹拖到这里</div>
+          <div class="dz-sub" data-i18n="dropSub">支持多文件与整个文件夹，保留原始目录结构</div>
+          <div class="dz-actions">
+            <button id="btn-files" class="btn" type="button" data-i18n="chooseFiles">选择文件</button>
+            <button id="btn-folder" class="btn ghost" type="button" data-i18n="chooseFolder">选择文件夹</button>
+          </div>
+          <input type="file" id="file-input" multiple hidden>
+          <input type="file" id="folder-input" webkitdirectory multiple hidden>
         </div>
-        <div class="dz-hint" data-i18n="dropHint">将文件或文件夹拖到这里</div>
-        <div class="dz-sub" data-i18n="dropSub">支持多文件与整个文件夹，保留原始目录结构</div>
-        <div class="dz-actions">
-          <button id="btn-files" class="btn" type="button" data-i18n="chooseFiles">选择文件</button>
-          <button id="btn-folder" class="btn ghost" type="button" data-i18n="chooseFolder">选择文件夹</button>
+
+        <div id="file-summary" class="file-summary hidden">
+          <span id="file-summary-text"></span>
+          <button id="btn-clear-files" class="link-btn" type="button" data-i18n="clearAll">清空</button>
         </div>
-        <input type="file" id="file-input" multiple hidden>
-        <input type="file" id="folder-input" webkitdirectory multiple hidden>
+        <div id="file-list"></div>
       </div>
 
-      <div id="file-summary" class="file-summary hidden">
-        <span id="file-summary-text"></span>
-        <button id="btn-clear-files" class="link-btn" type="button" data-i18n="clearAll">清空</button>
+      <div id="text-panel" class="hidden">
+        <textarea id="text-input" class="text-input" rows="6" spellcheck="false"></textarea>
+        <div class="text-toolbar">
+          <span id="text-meta" class="text-meta">0 字</span>
+          <div class="text-toolbar-actions">
+            <span class="shortcut-hint" data-i18n="textShortcut">Ctrl/⌘ + Enter 发送</span>
+            <button id="btn-paste-text" class="link-btn" type="button" data-i18n="paste">粘贴</button>
+            <button id="btn-clear-text" class="link-btn" type="button" data-i18n="clearAll">清空</button>
+          </div>
+        </div>
       </div>
-      <div id="file-list"></div>
 
       <div id="send-bar">
         <div id="send-progress" class="send-progress hidden">

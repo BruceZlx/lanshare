@@ -106,8 +106,10 @@ func (s *Server) handler() http.Handler {
 
 	mux.HandleFunc("POST /api/send/prepare", s.handleSendPrepare)
 	mux.HandleFunc("POST /api/send/transfer", s.handleSendTransfer)
+	mux.HandleFunc("POST /api/send/text", s.handleSendText)
 
 	mux.HandleFunc("POST /api/offer", s.handleOffer)           // 对方发来传输请求
+	mux.HandleFunc("POST /api/text", s.handleTextReceive)      // 对方发来文本消息
 	mux.HandleFunc("GET /api/offers", s.handleOffers)          // 本 UI 轮询
 	mux.HandleFunc("GET /api/offer/{id}", s.handleOfferStatus) // 发送方轮询状态
 	mux.HandleFunc("DELETE /api/offer/{id}", s.handleOfferDismiss)

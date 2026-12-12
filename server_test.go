@@ -327,3 +327,212 @@ func TestExpireStaleActiveOffers(t *testing.T) {
 		t.Fatalf("expected finished offer to be dismissable")
 	}
 }
+
+func TestTextTransferAutoAccept(t *testing.T) {
+	senderSrv, recvSrv, do := newTestPair(t, true)
+	senderBase := "http://127.0.0.1:18612"
+	recvBase := "http://127.0.0.1:18613"
+
+	msg := "你好 LanShare!\nhttps://example.com/path?a=1&b=2\n第三行文本"
+	body, _ := json.Marshal(map[string]any{
+		"target": "recv-1",
+		"text":   msg,
+	})
+	resp, err := do(http.MethodPost, senderBase+"/api/send/text", bytes.NewReader(body), "application/json")
+	if err != nil {
+		t.Fatalf("send text failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(b))
+	}
+	var res struct {
+		Offer  string `json:"offer"`
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if res.Status != StatusDone || res.Offer == "" {
+		t.Fatalf("expected done status, got %+v", res)
+	}
+
+	// 验证接收端 /api/offers 包含完整文本，方便前端复制
+	offResp, err := do(http.MethodGet, recvBase+"/api/offers", nil, "")
+	if err != nil {
+		t.Fatalf("get offers: %v", err)
+	}
+	defer offResp.Body.Close()
+	var offers []Offer
+	if err := json.NewDecoder(offResp.Body).Decode(&offers); err != nil {
+		t.Fatalf("decode offers: %v", err)
+	}
+	if len(offers) != 1 || offers[0].Kind != KindText || offers[0].Text != msg || offers[0].Status != StatusDone {
+		t.Fatalf("unexpected receiver offers: %+v", offers)
+	}
+
+	// 验证双端历史都记录了文本内容
+	sHist := senderSrv.hist.List()
+	rHist := recvSrv.hist.List()
+	if len(sHist) != 1 || sHist[0].Kind != KindText || sHist[0].Text != msg || sHist[0].Status != StatusDone {
+		t.Fatalf("unexpected sender history: %+v", sHist)
+	}
+	if len(rHist) != 1 || rHist[0].Kind != KindText || rHist[0].Text != msg || rHist[0].Status != StatusDone {
+		t.Fatalf("unexpected receiver history: %+v", rHist)
+	}
+}
+
+func TestTextTransferManualAcceptAndCopy(t *testing.T) {
+	_, recvSrv, do := newTestPair(t, false)
+	senderBase := "http://127.0.0.1:18612"
+	recvBase := "http://127.0.0.1:18613"
+
+	msg := "验证码：849201"
+	doneCh := make(chan struct {
+		status string
+		err    error
+	}, 1)
+
+	go func() {
+		body, _ := json.Marshal(map[string]any{"target": "recv-1", "text": msg})
+		resp, err := do(http.MethodPost, senderBase+"/api/send/text", bytes.NewReader(body), "application/json")
+		if err != nil {
+			doneCh <- struct {
+				status string
+				err    error
+			}{"", err}
+			return
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Status string `json:"status"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		doneCh <- struct {
+			status string
+			err    error
+		}{out.Status, nil}
+	}()
+
+	// 等待接收端出现待确认文本 offer
+	var pendingID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, o := range recvSrv.offers.List() {
+			if o.Kind == KindText && o.Status == StatusPending {
+				pendingID = o.ID
+				break
+			}
+		}
+		if pendingID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pendingID == "" {
+		t.Fatal("timed out waiting for pending text offer")
+	}
+
+	// 接收方点击“接受并复制”，accept 接口直接返回文本内容
+	accResp, err := do(http.MethodPost, recvBase+"/api/offer/"+url.PathEscape(pendingID)+"/accept", nil, "application/json")
+	if err != nil {
+		t.Fatalf("accept failed: %v", err)
+	}
+	defer accResp.Body.Close()
+	if accResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(accResp.Body)
+		t.Fatalf("accept status %d: %s", accResp.StatusCode, string(b))
+	}
+	var accOut struct {
+		OK     bool   `json:"ok"`
+		Status string `json:"status"`
+		Text   string `json:"text"`
+	}
+	if err := json.NewDecoder(accResp.Body).Decode(&accOut); err != nil {
+		t.Fatalf("decode accept: %v", err)
+	}
+	if !accOut.OK || accOut.Status != StatusDone || accOut.Text != msg {
+		t.Fatalf("unexpected accept payload: %+v", accOut)
+	}
+
+	// 发送端轮询应收到 done
+	select {
+	case r := <-doneCh:
+		if r.err != nil || r.status != StatusDone {
+			t.Fatalf("sender expected done, got status=%q err=%v", r.status, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sender completion")
+	}
+}
+
+func TestTextTransferValidationAndReject(t *testing.T) {
+	_, recvSrv, do := newTestPair(t, false)
+	senderBase := "http://127.0.0.1:18612"
+	recvBase := "http://127.0.0.1:18613"
+
+	// 空文本应返回 400
+	emptyBody, _ := json.Marshal(map[string]any{"target": "recv-1", "text": "   \n\t "})
+	resp, err := do(http.MethodPost, senderBase+"/api/send/text", bytes.NewReader(emptyBody), "application/json")
+	if err != nil {
+		t.Fatalf("empty text req: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty text, got %d", resp.StatusCode)
+	}
+
+	// 拒绝文本流程
+	doneCh := make(chan string, 1)
+	go func() {
+		body, _ := json.Marshal(map[string]any{"target": "recv-1", "text": "test reject"})
+		r, err := do(http.MethodPost, senderBase+"/api/send/text", bytes.NewReader(body), "application/json")
+		if err != nil {
+			doneCh <- "err:" + err.Error()
+			return
+		}
+		defer r.Body.Close()
+		var out struct {
+			Status string `json:"status"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		doneCh <- out.Status
+	}()
+
+	var pendingID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, o := range recvSrv.offers.List() {
+			if o.Kind == KindText && o.Status == StatusPending {
+				pendingID = o.ID
+				break
+			}
+		}
+		if pendingID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pendingID == "" {
+		t.Fatal("timed out waiting for pending reject offer")
+	}
+
+	rejResp, err := do(http.MethodPost, recvBase+"/api/offer/"+url.PathEscape(pendingID)+"/reject", nil, "application/json")
+	if err != nil {
+		t.Fatalf("reject failed: %v", err)
+	}
+	rejResp.Body.Close()
+	if rejResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on reject, got %d", rejResp.StatusCode)
+	}
+
+	select {
+	case st := <-doneCh:
+		if st != StatusRejected {
+			t.Fatalf("expected sender status rejected, got %q", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for rejected status")
+	}
+}
