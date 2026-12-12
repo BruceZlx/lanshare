@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := StatusPending
-	if s.cfg.AutoAccept {
+	if s.configSnapshot().AutoAccept {
 		status = StatusAccepted
 	}
 	off := s.offers.Create("in", req.From, req.Files, req.Total, status)
@@ -64,31 +65,39 @@ func (s *Server) handleOfferReject(w http.ResponseWriter, r *http.Request) {
 	s.decideOffer(w, r, StatusRejected)
 }
 
+func (s *Server) handleOfferDismiss(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.offers.Dismiss(id) {
+		writeErr(w, http.StatusConflict, "只能移除已结束的传输记录")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) decideOffer(w http.ResponseWriter, r *http.Request, target string) {
 	id := r.PathValue("id")
-	off, ok := s.offers.Snapshot(id)
-	if !ok {
+	off, exists, swapped := s.offers.CompareAndSwapStatus(id, StatusPending, target, "")
+	if !exists {
 		writeErr(w, http.StatusNotFound, "传输不存在")
 		return
 	}
-	if off.Status != StatusPending {
+	if !swapped {
 		writeErr(w, http.StatusConflict, "该请求当前状态为 "+off.Status)
 		return
 	}
-	s.offers.SetStatus(id, target, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": target})
 }
 
 // handleReceive 对方把文件（multipart 流）推过来，边收边落盘并汇报进度。
 func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("offer")
-	off, ok := s.offers.Snapshot(id)
-	if !ok {
+	off, exists, swapped := s.offers.CompareAndSwapStatus(id, StatusAccepted, StatusReceiving, "")
+	if !exists {
 		writeErr(w, http.StatusNotFound, "传输不存在或已过期")
 		return
 	}
-	if off.Status != StatusAccepted {
-		writeErr(w, http.StatusConflict, "对方尚未接受该传输（当前: "+off.Status+"）")
+	if !swapped {
+		writeErr(w, http.StatusConflict, "对方尚未接受该传输或已在接收中（当前: "+off.Status+"）")
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -97,13 +106,14 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "需要 multipart/form-data: "+err.Error())
 		return
 	}
-	s.offers.SetStatus(id, StatusReceiving, "")
 
+	downloadDir := s.configSnapshot().DownloadDir
 	var saved []string
 	buf := make([]byte, 512*1024)
 	fail := func(code int, msg string) {
 		s.offers.SetStatus(id, StatusFailed, msg)
-		s.hist.Add(HistoryEntry{Dir: "in", Peer: off.Peer.Name, Files: names(off.Files), Total: off.Received, Status: StatusFailed})
+		cur, _ := s.offers.Snapshot(id)
+		s.hist.Add(HistoryEntry{Dir: "in", Peer: off.Peer.Name, Files: names(off.Files), Total: cur.Received, Status: StatusFailed})
 		writeErr(w, code, msg)
 	}
 	for {
@@ -117,36 +127,38 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
 		}
 		name := partFilename(part)
 		if name == "" {
-			io.Copy(io.Discard, part)
-			part.Close()
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
 			continue
 		}
 		rel, err := sanitizeRelPath(name)
 		if err != nil {
-			part.Close()
+			_ = part.Close()
 			fail(http.StatusBadRequest, err.Error())
 			return
 		}
-		dest := uniquePath(filepath.Join(s.cfg.DownloadDir, rel))
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			part.Close()
+		targetPath := filepath.Join(downloadDir, rel)
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+			_ = part.Close()
 			fail(http.StatusInternalServerError, "创建目录失败: "+err.Error())
 			return
 		}
-		f, err := os.Create(dest)
+		f, dest, err := createUniqueFile(targetPath)
 		if err != nil {
-			part.Close()
+			_ = part.Close()
 			fail(http.StatusInternalServerError, "写入文件失败: "+err.Error())
 			return
 		}
 		_, copyErr := io.CopyBuffer(f, &countingReader{r: part, id: id, store: s.offers}, buf)
 		closeErr := f.Close()
-		part.Close()
+		_ = part.Close()
 		if copyErr != nil || closeErr != nil {
-			os.Remove(dest)
+			_ = os.Remove(dest)
 			msg := "接收中断"
 			if copyErr != nil {
 				msg = "接收中断: " + copyErr.Error()
+			} else if closeErr != nil {
+				msg = "保存文件失败: " + closeErr.Error()
 			}
 			fail(http.StatusBadGateway, msg)
 			return
@@ -220,12 +232,21 @@ func (s *Server) handleSendPrepare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "不能发送给本机")
 		return
 	}
+	if len(req.Files) == 0 {
+		writeErr(w, http.StatusBadRequest, "请先选择要发送的文件")
+		return
+	}
 	var total int64
 	for _, f := range req.Files {
+		if f.Size < 0 {
+			writeErr(w, http.StatusBadRequest, "无效的文件大小")
+			return
+		}
 		total += f.Size
 	}
+	cfg := s.configSnapshot()
 	payload, _ := json.Marshal(map[string]any{
-		"from":  PeerSummary{ID: s.cfg.ID, Name: s.cfg.Name, OS: goosArch()},
+		"from":  PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
 		"files": req.Files,
 		"total": total,
 	})
@@ -233,7 +254,11 @@ func (s *Server) handleSendPrepare(w http.ResponseWriter, r *http.Request) {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 	}
-	if err := s.postJSON(peer.BaseURL()+"/api/offer", payload, &resp, 15*time.Second); err != nil {
+	if err := s.postJSONContext(r.Context(), peer.BaseURL()+"/api/offer", payload, &resp, 15*time.Second); err != nil {
+		if r.Context().Err() != nil {
+			writeErr(w, http.StatusRequestTimeout, "已取消发送")
+			return
+		}
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("无法连接 %s（%s:%d）: %v", peer.Name, peer.IP, peer.Port, err))
 		return
 	}
@@ -242,36 +267,46 @@ func (s *Server) handleSendPrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 对方开了“询问”模式：轮询直到对方点接受/拒绝或超时。
+	// 对方开了“询问”模式：轮询直到对方点接受/拒绝、超时或本端取消。
 	status := resp.Status
 	if status == StatusPending {
-		status = s.waitOfferDecision(peer, resp.ID, 130*time.Second)
+		status = s.waitOfferDecision(r.Context(), peer, resp.ID, 130*time.Second)
+	}
+	if r.Context().Err() != nil {
+		return
 	}
 	if status == StatusAccepted {
-		s.offers.CreateWithID(resp.ID, "out", peerSummaryOf(peer), req.Files, total, StatusSending)
+		s.offers.CreateWithID(resp.ID, "out", peerSummaryOf(peer), req.Files, total, StatusAccepted)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"offer": resp.ID, "status": status, "peer": peer.Name,
 	})
 }
 
-func (s *Server) waitOfferDecision(peer Peer, id string, maxWait time.Duration) string {
+func (s *Server) waitOfferDecision(ctx context.Context, peer Peer, id string, maxWait time.Duration) string {
 	deadline := time.Now().Add(maxWait)
+	timer := time.NewTimer(1200 * time.Millisecond)
+	defer timer.Stop()
 	for time.Now().Before(deadline) {
-		time.Sleep(1200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return StatusExpired
+		case <-s.done:
+			return StatusExpired
+		case <-timer.C:
+		}
 		var off Offer
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		err := s.getJSON(ctx, peer.BaseURL()+"/api/offer/"+id, &off)
+		reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		err := s.getJSON(reqCtx, peer.BaseURL()+"/api/offer/"+url.PathEscape(id), &off)
 		cancel()
-		if err != nil {
-			continue // 网络抖动，继续等
+		if err == nil {
+			switch off.Status {
+			case StatusPending, "":
+			default:
+				return off.Status
+			}
 		}
-		switch off.Status {
-		case StatusPending:
-		case "":
-		default:
-			return off.Status
-		}
+		timer.Reset(1200 * time.Millisecond)
 	}
 	return StatusExpired
 }
@@ -280,12 +315,12 @@ func (s *Server) waitOfferDecision(peer Peer, id string, maxWait time.Duration) 
 func (s *Server) handleSendTransfer(w http.ResponseWriter, r *http.Request) {
 	offerID := r.URL.Query().Get("offer")
 	peerID := r.URL.Query().Get("target")
-	off, ok := s.offers.Snapshot(offerID)
-	if !ok || off.Dir != "out" {
+	off, exists, swapped := s.offers.CompareAndSwapStatus(offerID, StatusAccepted, StatusSending, "")
+	if !exists || off.Dir != "out" {
 		writeErr(w, http.StatusNotFound, "传输会话不存在，请重新发起")
 		return
 	}
-	if off.Status != StatusSending {
+	if !swapped {
 		writeErr(w, http.StatusConflict, "该传输当前状态为 "+off.Status)
 		return
 	}
@@ -297,9 +332,11 @@ func (s *Server) handleSendTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	bodyReader := &countingReader{r: r.Body, id: offerID, store: s.offers}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		peer.BaseURL()+"/api/receive?offer="+offerID, r.Body)
+		peer.BaseURL()+"/api/receive?offer="+url.QueryEscape(offerID), bodyReader)
 	if err != nil {
+		s.offers.SetStatus(offerID, StatusFailed, err.Error())
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -320,7 +357,7 @@ func (s *Server) handleSendTransfer(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		msg := string(body)
+		msg := strings.TrimSpace(string(body))
 		if msg == "" {
 			msg = "对方返回 " + resp.Status
 		}
@@ -329,21 +366,31 @@ func (s *Server) handleSendTransfer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, msg)
 		return
 	}
-	io.Copy(w, resp.Body)
 	s.offers.SetStatus(offerID, StatusDone, "")
 	s.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: names(off.Files), Total: off.Total, Status: StatusDone})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.hist.List())
 }
 
+func (s *Server) handleHistoryClear(w http.ResponseWriter, r *http.Request) {
+	s.hist.Clear()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ---------- 设备间 HTTP 小工具 ----------
 
-func (s *Server) postJSON(url string, payload []byte, out any, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (s *Server) postJSON(urlStr string, payload []byte, out any, timeout time.Duration) error {
+	return s.postJSONContext(context.Background(), urlStr, payload, out, timeout)
+}
+
+func (s *Server) postJSONContext(parent context.Context, urlStr string, payload []byte, out any, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, urlStr, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

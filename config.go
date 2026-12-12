@@ -73,7 +73,31 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "config.json"), data, 0o644)
+	target := filepath.Join(dir, "config.json")
+	tmp, err := os.CreateTemp(dir, "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		// Windows 上目标已存在时 Rename 可能失败，回退直接写入
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(target, data, 0o644)
+	}
+	return nil
 }
 
 func defaultName() string {
@@ -83,10 +107,15 @@ func defaultName() string {
 	}
 	h = strings.TrimSuffix(h, ".local")
 	h = strings.TrimSpace(h)
-	if len(h) > 48 {
-		h = h[:48]
+	return truncateRunes(h, 48)
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
 	}
-	return h
+	return string(r[:max])
 }
 
 func defaultDownloadDir() string {

@@ -1,8 +1,9 @@
 package main
 
 import (
-	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -24,7 +25,9 @@ type Peer struct {
 	LastSeen int64  `json:"last_seen"`
 }
 
-func (p Peer) BaseURL() string { return fmt.Sprintf("http://%s:%d", p.IP, p.Port) }
+func (p Peer) BaseURL() string {
+	return "http://" + net.JoinHostPort(p.IP, strconv.Itoa(p.Port))
+}
 
 func (p Peer) IsOnline() bool {
 	return p.Self || time.Now().Unix()-p.LastSeen <= int64(peerOnlineWindow.Seconds())
@@ -107,6 +110,38 @@ func (s *PeerStore) Get(id string) (Peer, bool) {
 		return Peer{}, false
 	}
 	return p.withOnline(), true
+}
+
+// Remove 删除指定非本机设备（主要用于移除手动添加的设备）。
+func (s *PeerStore) Remove(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || id == s.self.ID {
+		return false
+	}
+	if _, ok := s.byID[id]; !ok {
+		return false
+	}
+	delete(s.byID, id)
+	return true
+}
+
+// GossipList 仅返回适合通过 UDP gossip 分享的在线局域网设备（排除本机与环回地址）。
+func (s *PeerStore) GossipList() []Peer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Peer
+	for _, p := range s.byID {
+		if !p.IsOnline() {
+			continue
+		}
+		ip := net.ParseIP(p.IP)
+		if ip == nil || ip.IsLoopback() || !isLanAddr(ip) {
+			continue
+		}
+		out = append(out, p.withOnline())
+	}
+	return out
 }
 
 func (s *PeerStore) ManualPeers() []Peer {

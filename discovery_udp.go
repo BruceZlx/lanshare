@@ -45,13 +45,14 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 	peerUDP := map[string]*net.UDPAddr{} // 设备最近一次发包来源，用于单播保活
 
 	self := func() discoveryPacket {
+		cfg := s.configSnapshot()
 		return discoveryPacket{
-			Cmd: "announce", ID: s.cfg.ID, Name: s.cfg.Name,
-			OS: goosArch(), Port: s.cfg.Port, Ver: s.version,
+			Cmd: "announce", ID: cfg.ID, Name: cfg.Name,
+			OS: goosArch(), Port: cfg.Port, Ver: s.version,
 		}
 	}
 	withPeers := func(p discoveryPacket) discoveryPacket {
-		p.Peers = s.peers.List()
+		p.Peers = s.peers.GossipList()
 		return p
 	}
 	rememberUDP := func(id string, addr *net.UDPAddr) {
@@ -67,19 +68,36 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 	replyTo := func(pktID string, dst *net.UDPAddr) {
 		go func() {
 			// 轻微抖动，避免大局域网内的应答风暴
-			time.Sleep(time.Duration(int64(pktID[0]) % 120 * int64(time.Millisecond)))
+			var jitter byte
+			if len(pktID) > 0 {
+				jitter = pktID[0]
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(int64(jitter)%120) * time.Millisecond):
+			}
 			data, _ := json.Marshal(withPeers(self()))
 			_, _ = conn.WriteToUDP(data, dst)
 		}()
 	}
 
-	applyPeers := func(list []Peer) {
+	applyPeers := func(senderID string, list []Peer) {
+		selfID := s.configSnapshot().ID
 		for _, p := range list {
-			if p.ID == "" || p.ID == s.cfg.ID || p.Name == "" ||
-				p.Port <= 0 || p.Port > 65535 || net.ParseIP(p.IP) == nil {
+			if p.Self || p.ID == "" || p.ID == selfID || p.ID == senderID || p.Name == "" ||
+				p.Port <= 0 || p.Port > 65535 {
 				continue
 			}
-			s.peers.Upsert(Peer{ID: p.ID, Name: p.Name, IP: p.IP, Port: p.Port, OS: p.OS})
+			ip := net.ParseIP(p.IP)
+			if ip == nil || ip.IsLoopback() || !isLanAddr(ip) {
+				continue
+			}
+			// 已有直连在线记录时不以 gossip 覆盖，避免过时 IP 抢占
+			if old, ok := s.peers.Get(p.ID); ok && old.IsOnline() {
+				continue
+			}
+			s.peers.Upsert(Peer{ID: p.ID, Name: p.Name, IP: ip.String(), Port: p.Port, OS: p.OS})
 		}
 	}
 
@@ -91,27 +109,30 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 		if err := json.Unmarshal(data, &pkt); err != nil {
 			return
 		}
-		if pkt.ID == "" || pkt.ID == s.cfg.ID {
+		selfID := s.configSnapshot().ID
+		if pkt.ID == "" || pkt.ID == selfID {
 			return
 		}
+		isNew := !known(pkt.ID)
 		// 端口仅在记录对端时要求；discover 探测包（如 CLI probe）可以没有端口
 		canRecord := pkt.Name != "" && pkt.Port > 0 && pkt.Port <= 65535
 		if canRecord {
 			// 同机广播会有环回副本：已记录真实内网 IP 时，不用环回地址覆盖
 			if src.IP.IsLoopback() {
-				if old, ok := s.peers.Get(pkt.ID); ok && !net.ParseIP(old.IP).IsLoopback() {
-					rememberUDP(pkt.ID, src)
-					if pkt.Cmd == "discover" {
-						replyTo(pkt.ID, src)
+				if old, ok := s.peers.Get(pkt.ID); ok {
+					if oldIP := net.ParseIP(old.IP); oldIP != nil && !oldIP.IsLoopback() {
+						rememberUDP(pkt.ID, src)
+						if pkt.Cmd == "discover" {
+							replyTo(pkt.ID, src)
+						}
+						return
 					}
-					return
 				}
 			}
 			rememberUDP(pkt.ID, src)
 			s.peers.Upsert(Peer{ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS})
 		}
-		isNew := !known(pkt.ID)
-		applyPeers(pkt.Peers)
+		applyPeers(pkt.ID, pkt.Peers)
 		if pkt.Cmd == "discover" || (isNew && pkt.Name != "") {
 			replyTo(pkt.ID, src)
 		}
@@ -129,18 +150,19 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 		}
 	}()
 
-	broadcastAddrs := broadcastTargets(0)
-
 	sendBroadcast := func(pkt discoveryPacket) {
 		data, _ := json.Marshal(pkt)
-		for _, addr := range broadcastAddrs {
+		for _, addr := range broadcastTargets(0) {
 			_, _ = conn.WriteToUDP(data, addr)
 		}
 	}
 
-	pkt := self()
-	pkt.Cmd = "discover"
-	sendBroadcast(pkt) // 启动立刻探测一轮
+	sendDiscover := func() {
+		pkt := self()
+		pkt.Cmd = "discover"
+		sendBroadcast(pkt)
+	}
+	sendDiscover() // 启动立刻探测一轮
 
 	discT := time.NewTicker(5 * time.Second)
 	annT := time.NewTicker(15 * time.Second)
@@ -151,7 +173,7 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-discT.C:
-			sendBroadcast(pkt)
+			sendDiscover()
 			// 向已知设备单播保活（照顾绑定随机端口的实例）
 			data, _ := json.Marshal(self())
 			udpMu.Lock()
@@ -244,6 +266,13 @@ func udpProbePeers(ctx context.Context, wait time.Duration) []Peer {
 				observe(Peer{ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS})
 			}
 			for _, p := range pkt.Peers {
+				if p.Self || p.ID == pkt.ID {
+					continue
+				}
+				ip := net.ParseIP(p.IP)
+				if ip == nil || ip.IsLoopback() || !isLanAddr(ip) {
+					continue
+				}
 				observe(p)
 			}
 		}
@@ -292,6 +321,9 @@ func udpProbePeers(ctx context.Context, wait time.Duration) []Peer {
 func broadcastIP(ipnet *net.IPNet) net.IP {
 	ip := ipnet.IP.To4()
 	mask := ipnet.Mask
+	if len(ip) != 4 || len(mask) != 4 {
+		return net.IPv4bcast
+	}
 	bc := make(net.IP, 4)
 	for i := range ip {
 		bc[i] = ip[i] | ^mask[i]

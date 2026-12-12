@@ -11,9 +11,11 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,16 +138,14 @@ func cliSend(args []string) error {
 		}
 	}
 	switch resp.Status {
-	case StatusAccepted, "":
-		// 对方 auto-accept 时直接返回 accepted
+	case StatusAccepted:
+		// 对方 auto-accept 或确认接受
 	case StatusRejected:
 		return errors.New("对方拒绝了本次传输")
 	case StatusExpired:
 		return errors.New("对方长时间未确认，已超时")
 	default:
-		if resp.Status != StatusAccepted {
-			return fmt.Errorf("对方状态: %s", resp.Status)
-		}
+		return fmt.Errorf("对方状态异常: %s", resp.Status)
 	}
 
 	fmt.Printf("对方已接受，开始发送 %d 个文件（%s）…\n", len(list), humanSize(total))
@@ -181,8 +181,9 @@ func cliSend(args []string) error {
 		}
 	}()
 
-	req, err := http.NewRequest(http.MethodPost, base+"/api/receive?offer="+resp.ID, pr)
+	req, err := http.NewRequest(http.MethodPost, base+"/api/receive?offer="+url.QueryEscape(resp.ID), pr)
 	if err != nil {
+		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -243,10 +244,10 @@ func doJSON(client *http.Client, method, url string, payload []byte, out any) er
 func resolveTarget(target string, browseTimeout time.Duration) (string, string, error) {
 	target = strings.TrimSpace(target)
 	if host, port, err := net.SplitHostPort(target); err == nil && net.ParseIP(host) != nil {
-		return fmt.Sprintf("http://%s:%s", host, port), host, nil
+		return "http://" + net.JoinHostPort(host, port), host, nil
 	}
 	if net.ParseIP(target) != nil {
-		return fmt.Sprintf("http://%s:%d", target, defaultPort), target, nil
+		return "http://" + net.JoinHostPort(target, strconv.Itoa(defaultPort)), target, nil
 	}
 
 	// 优先 UDP 广播探测（快，且不依赖 mDNS）
@@ -257,7 +258,7 @@ func resolveTarget(target string, browseTimeout time.Duration) (string, string, 
 	probeCancel()
 	for _, p := range peers {
 		if strings.ToLower(p.Name) == lower || p.ID == target {
-			return fmt.Sprintf("http://%s:%d", p.IP, p.Port), p.Name, nil
+			return p.BaseURL(), p.Name, nil
 		}
 	}
 
@@ -302,7 +303,7 @@ func resolveTarget(target string, browseTimeout time.Duration) (string, string, 
 			if display == "" {
 				display = e.Instance
 			}
-			return fmt.Sprintf("http://%s:%d", ip, e.Port), display, nil
+			return "http://" + net.JoinHostPort(ip, strconv.Itoa(e.Port)), display, nil
 		}
 	}
 }

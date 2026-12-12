@@ -17,14 +17,15 @@ const (
 
 // startAnnounce 通过 mDNS 对局域网广播本机服务。
 func (s *Server) startAnnounce() error {
+	cfg := s.configSnapshot()
 	txt := []string{
-		"id=" + s.cfg.ID,
-		"name=" + s.cfg.Name,
+		"id=" + cfg.ID,
+		"name=" + cfg.Name,
 		"os=" + goosArch(),
 		"ver=" + s.version,
 	}
-	instance := fmt.Sprintf("%s-%s", s.cfg.Name, shortID(s.cfg.ID))
-	server, err := zeroconf.Register(instance, mdnsService, mdnsDomain, s.cfg.Port, txt, nil)
+	instance := fmt.Sprintf("%s-%s", cfg.Name, shortID(cfg.ID))
+	server, err := zeroconf.Register(instance, mdnsService, mdnsDomain, cfg.Port, txt, nil)
 	if err != nil {
 		return err
 	}
@@ -74,7 +75,7 @@ func (s *Server) handleEntry(e *zeroconf.ServiceEntry) {
 		}
 	}
 	id := tv["id"]
-	if id == "" || id == s.cfg.ID {
+	if id == "" || id == s.configSnapshot().ID {
 		return
 	}
 	ip := pickIPv4(e.AddrIPv4)

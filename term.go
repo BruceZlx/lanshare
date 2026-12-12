@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,9 +27,10 @@ func runTerminalMode(s *Server) {
 	}
 	t.in.Buffer(make([]byte, 64*1024), 1<<20)
 
+	cfg := s.configSnapshot()
 	line := strings.Repeat("─", 50)
-	t.printf("%s\n LanShare 终端模式 · 本机「%s」\n", line, s.cfg.Name)
-	t.printf(" 接收目录: %s\n", s.cfg.DownloadDir)
+	t.printf("%s\n LanShare 终端模式 · 本机「%s」\n", line, cfg.Name)
+	t.printf(" 接收目录: %s\n", cfg.DownloadDir)
 	t.printf(" 输入 help 查看命令，q 退出\n%s\n\n", line)
 
 	go t.watchIncoming()
@@ -40,8 +43,29 @@ type termUI struct {
 	in  *bufio.Scanner
 	mu  sync.Mutex // 序列化输出，避免进度条与提示交叉
 
+	stateMu sync.Mutex
 	noticed map[string]bool // 已提示过的待收请求
 	tracked map[string]bool // 已启动进度跟踪的传输
+}
+
+func (t *termUI) markNoticed(id string) bool {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	if t.noticed[id] {
+		return false
+	}
+	t.noticed[id] = true
+	return true
+}
+
+func (t *termUI) markTracked(id string) bool {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	if t.tracked[id] {
+		return false
+	}
+	t.tracked[id] = true
+	return true
 }
 
 func (t *termUI) printf(format string, a ...any) {
@@ -67,7 +91,7 @@ func (t *termUI) run() {
 		if !ok {
 			return
 		}
-		fields := strings.Fields(line)
+		fields := splitShellArgs(line)
 		if len(fields) == 0 {
 			continue
 		}
@@ -144,7 +168,7 @@ func (t *termUI) matchPeer(input string, peers []Peer) (Peer, error) {
 	lower := strings.ToLower(input)
 	host, _, err := splitHostPort(input)
 	for _, p := range peers {
-		if strings.ToLower(p.Name) == lower || p.ID == input || (err == nil && host == p.IP) {
+		if strings.ToLower(p.Name) == lower || p.ID == input || p.IP == input || (err == nil && host == p.IP) {
 			return p, nil
 		}
 	}
@@ -189,7 +213,7 @@ func (t *termUI) cmdSend(args []string) error {
 		if !ok || line == "" {
 			return fmt.Errorf("已取消")
 		}
-		paths = strings.Fields(line)
+		paths = splitShellArgs(line)
 	}
 	files, total, err := collectSendFiles(paths)
 	if err != nil {
@@ -206,7 +230,7 @@ func (t *termUI) cmdAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if p.ID == t.srv.cfg.ID {
+	if p.ID == t.srv.configSnapshot().ID {
 		return fmt.Errorf("这是本机")
 	}
 	p.Manual = true
@@ -234,11 +258,14 @@ func (t *termUI) cmdDecide(accept bool) {
 	if accept {
 		status = StatusAccepted
 	}
-	t.srv.offers.SetStatus(target.ID, status, "")
+	_, _, swapped := t.srv.offers.CompareAndSwapStatus(target.ID, StatusPending, status, "")
+	if !swapped {
+		t.printf("该请求已被处理或已过期\n")
+		return
+	}
 	if accept {
 		t.printf("✓ 已接受「%s」的传输（%s），等待对方开始发送…\n", target.Peer.Name, humanSize(target.Total))
-		if !t.tracked[target.ID] {
-			t.tracked[target.ID] = true
+		if t.markTracked(target.ID) {
 			go t.trackReceive(target.ID)
 		}
 	} else {
@@ -258,20 +285,24 @@ func (t *termUI) cmdHist() {
 		if h.Dir == "in" {
 			arrow = "←"
 		}
-		name := filepath.Base(h.Files[0])
-		if len(h.Files) > 1 {
-			name = fmt.Sprintf("%s 等 %d 个文件", name, len(h.Files))
+		name := "(无文件)"
+		if len(h.Files) > 0 {
+			name = filepath.Base(h.Files[0])
+			if len(h.Files) > 1 {
+				name = fmt.Sprintf("%s 等 %d 个文件", name, len(h.Files))
+			}
 		}
 		t.printf("  %s %s %s(%s) %s\n", arrow, name, h.Peer, humanSize(h.Total), statusText(h.Status))
 	}
 }
 
 func (t *termUI) cmdInfo() {
-	t.printf("设备名称: %s\n", t.srv.cfg.Name)
-	t.printf("设备 ID:  %s\n", t.srv.cfg.ID)
-	t.printf("服务端口: %d\n", t.srv.cfg.Port)
-	t.printf("接收目录: %s\n", t.srv.cfg.DownloadDir)
-	t.printf("自动接收: %v\n", t.srv.cfg.AutoAccept)
+	cfg := t.srv.configSnapshot()
+	t.printf("设备名称: %s\n", cfg.Name)
+	t.printf("设备 ID:  %s\n", cfg.ID)
+	t.printf("服务端口: %d\n", cfg.Port)
+	t.printf("接收目录: %s\n", cfg.DownloadDir)
+	t.printf("自动接收: %v\n", cfg.AutoAccept)
 	if addrs := lanIPs(); len(addrs) > 0 {
 		t.printf("本机地址: %s\n", strings.Join(addrs, ", "))
 	}
@@ -299,8 +330,9 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 		offerFiles[i] = OfferFile{Name: filepath.ToSlash(f.rel), Size: f.size}
 		rels[i] = f.rel
 	}
+	cfg := t.srv.configSnapshot()
 	payload, _ := json.Marshal(map[string]any{
-		"from":  PeerSummary{ID: t.srv.cfg.ID, Name: t.srv.cfg.Name, OS: goosArch()},
+		"from":  PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
 		"files": offerFiles,
 		"total": total,
 	})
@@ -315,7 +347,7 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 	status := resp.Status
 	if status == StatusPending {
 		t.printf("已发送请求（%s，%s），等待 %s 确认…\n", fileSummary(offerFiles), humanSize(total), peer.Name)
-		status = t.srv.waitOfferDecision(peer, resp.ID, 130*time.Second)
+		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, 130*time.Second)
 	}
 	switch status {
 	case StatusAccepted:
@@ -369,8 +401,9 @@ func (t *termUI) uploadTo(peer Peer, offerID string, files []sendFile, rels []st
 		err = mw.Close()
 	}()
 
-	req, err := http.NewRequest(http.MethodPost, peer.BaseURL()+"/api/receive?offer="+offerID, pr)
+	req, err := http.NewRequest(http.MethodPost, peer.BaseURL()+"/api/receive?offer="+url.QueryEscape(offerID), pr)
 	if err != nil {
+		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -391,7 +424,14 @@ func (t *termUI) uploadTo(peer Peer, offerID string, files []sendFile, rels []st
 		return fmt.Errorf("对方接收失败: %s", msg)
 	}
 	t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusDone})
-	t.printf("✓ 发送完成：%s（%s）→ %s\n", rels[0], humanSize(total), peer.Name)
+	summary := fileSummary(func() []OfferFile {
+		out := make([]OfferFile, len(rels))
+		for i, r := range rels {
+			out[i] = OfferFile{Name: r}
+		}
+		return out
+	}())
+	t.printf("✓ 发送完成：%s（%s）→ %s\n", summary, humanSize(total), peer.Name)
 	return nil
 }
 
@@ -414,15 +454,19 @@ func (c *countWriter) Write(p []byte) (int, error) {
 
 // watchIncoming 只负责打印提醒与启动进度跟踪，绝不读 stdin。
 func (t *termUI) watchIncoming() {
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		time.Sleep(400 * time.Millisecond)
+		select {
+		case <-t.srv.done:
+			return
+		case <-ticker.C:
+		}
 		for _, o := range t.srv.offers.List() {
 			switch {
-			case o.Dir == "in" && o.Status == StatusPending && !t.noticed[o.ID]:
-				t.noticed[o.ID] = true
+			case o.Dir == "in" && o.Status == StatusPending && t.markNoticed(o.ID):
 				t.printf("\n📥 收到来自「%s」的传输请求：%s（%s）\n   输入 y 接收 / n 拒绝\n\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total))
-			case o.Dir == "in" && (o.Status == StatusAccepted || o.Status == StatusReceiving) && !t.tracked[o.ID]:
-				t.tracked[o.ID] = true
+			case o.Dir == "in" && (o.Status == StatusAccepted || o.Status == StatusReceiving) && t.markTracked(o.ID):
 				go t.trackReceive(o.ID)
 			}
 		}
@@ -431,6 +475,8 @@ func (t *termUI) watchIncoming() {
 
 func (t *termUI) trackReceive(id string) {
 	lastT, lastB := time.Now(), int64(0)
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		o, ok := t.srv.offers.Snapshot(id)
 		if !ok {
@@ -449,7 +495,7 @@ func (t *termUI) trackReceive(id string) {
 		}
 		switch o.Status {
 		case StatusDone:
-			t.printf("\n✓ 已接收「%s」发来的 %s（%s），保存在 %s\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total), t.srv.cfg.DownloadDir)
+			t.printf("\n✓ 已接收「%s」发来的 %s（%s），保存在 %s\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total), t.srv.configSnapshot().DownloadDir)
 			return
 		case StatusFailed:
 			t.printf("\n✗ 接收失败: %s\n", o.Error)
@@ -457,8 +503,60 @@ func (t *termUI) trackReceive(id string) {
 		case StatusRejected, StatusExpired:
 			return
 		}
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-t.srv.done:
+			return
+		case <-ticker.C:
+		}
 	}
+}
+
+// splitShellArgs 支持引号与反斜杠转义（用于包含空格的文件路径）。
+func splitShellArgs(line string) []string {
+	var args []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	inToken := false
+	for _, r := range line {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			inToken = true
+		case ' ', '\t':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args
 }
 
 // ---------- 进度条 ----------

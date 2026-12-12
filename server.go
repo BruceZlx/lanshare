@@ -34,8 +34,9 @@ type Server struct {
 	mdns   *zeroconf.Server
 	mdnsMu sync.Mutex
 
-	cfgMu sync.Mutex
-	done  chan struct{}
+	cfgMu    sync.Mutex
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 func newServer(cfg *Config, version string) *Server {
@@ -57,9 +58,17 @@ func newServer(cfg *Config, version string) *Server {
 	}
 }
 
+func (s *Server) configSnapshot() Config {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return *s.cfg
+}
+
 func (s *Server) stop() {
-	s.stopAnnounce()
-	close(s.done)
+	s.stopOnce.Do(func() {
+		s.stopAnnounce()
+		close(s.done)
+	})
 }
 
 func goosArch() string { return runtime.GOOS + "/" + runtime.GOARCH }
@@ -93,18 +102,21 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
 	mux.HandleFunc("GET /api/peers", s.handlePeers)
 	mux.HandleFunc("POST /api/peers/add", s.handlePeerAdd)
+	mux.HandleFunc("DELETE /api/peers/{id}", s.handlePeerRemove)
 
 	mux.HandleFunc("POST /api/send/prepare", s.handleSendPrepare)
 	mux.HandleFunc("POST /api/send/transfer", s.handleSendTransfer)
 
-	mux.HandleFunc("POST /api/offer", s.handleOffer)            // 对方发来传输请求
-	mux.HandleFunc("GET /api/offers", s.handleOffers)           // 本 UI 轮询
-	mux.HandleFunc("GET /api/offer/{id}", s.handleOfferStatus)  // 发送方轮询状态
+	mux.HandleFunc("POST /api/offer", s.handleOffer)           // 对方发来传输请求
+	mux.HandleFunc("GET /api/offers", s.handleOffers)          // 本 UI 轮询
+	mux.HandleFunc("GET /api/offer/{id}", s.handleOfferStatus) // 发送方轮询状态
+	mux.HandleFunc("DELETE /api/offer/{id}", s.handleOfferDismiss)
 	mux.HandleFunc("POST /api/offer/{id}/accept", s.handleOfferAccept)
 	mux.HandleFunc("POST /api/offer/{id}/reject", s.handleOfferReject)
-	mux.HandleFunc("POST /api/receive", s.handleReceive)        // 对方推文件过来
+	mux.HandleFunc("POST /api/receive", s.handleReceive) // 对方推文件过来
 
 	mux.HandleFunc("GET /api/history", s.handleHistory)
+	mux.HandleFunc("POST /api/history/clear", s.handleHistoryClear)
 
 	return s.guard(mux)
 }
@@ -148,14 +160,15 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) boo
 // ---------- 基础 API ----------
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":           s.cfg.ID,
-		"name":         s.cfg.Name,
+		"id":           cfg.ID,
+		"name":         cfg.Name,
 		"os":           goosArch(),
 		"version":      s.version,
-		"port":         s.cfg.Port,
-		"download_dir": s.cfg.DownloadDir,
-		"auto_accept":  s.cfg.AutoAccept,
+		"port":         cfg.Port,
+		"download_dir": cfg.DownloadDir,
+		"auto_accept":  cfg.AutoAccept,
 		"addrs":        lanIPs(),
 	})
 }
@@ -172,11 +185,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	nameChanged := false
 	s.cfgMu.Lock()
 	if n := strings.TrimSpace(req.Name); n != "" {
-		if len(n) > 64 {
-			n = n[:64]
+		n = truncateRunes(n, 64)
+		if n != s.cfg.Name {
+			s.cfg.Name = n
+			nameChanged = true
 		}
-		s.cfg.Name = n
-		nameChanged = true
 	}
 	if d := strings.TrimSpace(req.DownloadDir); d != "" && d != s.cfg.DownloadDir {
 		if err := osMkdirAll(d); err != nil {
@@ -236,7 +249,8 @@ func (s *Server) handlePeerAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if peer.ID == s.cfg.ID {
+	cfg := s.configSnapshot()
+	if peer.ID == cfg.ID {
 		writeErr(w, http.StatusBadRequest, "这是本机")
 		return
 	}
@@ -245,15 +259,32 @@ func (s *Server) handlePeerAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": peer})
 }
 
+func (s *Server) handlePeerRemove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.peers.Remove(id) {
+		writeErr(w, http.StatusNotFound, "设备不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // probeAddress 访问 ip:port 的 /api/info 确认对方是 LanShare 设备。
 func (s *Server) probeAddress(address string) (Peer, error) {
+	address = strings.TrimSpace(address)
+	address = strings.TrimPrefix(address, "http://")
+	address = strings.TrimPrefix(address, "https://")
+	address = strings.TrimRight(address, "/")
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
-		host = address
+		host = strings.Trim(address, "[]")
 		portStr = strconv.Itoa(defaultPort)
 	}
-	if net.ParseIP(host) == nil {
+	ip := net.ParseIP(host)
+	if ip == nil {
 		return Peer{}, fmt.Errorf("请输入 IP 地址，当前: %s", host)
+	}
+	if !isLanAddr(ip) {
+		return Peer{}, fmt.Errorf("仅允许连接局域网地址: %s", host)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
@@ -261,7 +292,8 @@ func (s *Server) probeAddress(address string) (Peer, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/info", host, port), nil)
+	targetURL := "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(port)) + "/api/info"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return Peer{}, err
 	}
@@ -284,20 +316,23 @@ func (s *Server) probeAddress(address string) (Peer, error) {
 	if info.ID == "" {
 		return Peer{}, fmt.Errorf("对方响应异常：缺少设备 ID")
 	}
-	return Peer{ID: info.ID, Name: info.Name, IP: host, Port: port, OS: info.OS}, nil
+	return Peer{ID: info.ID, Name: info.Name, IP: ip.String(), Port: port, OS: info.OS}, nil
 }
 
 // maintainLoop 周期清理过期设备/传输单，并重探手动添加的设备。
 func (s *Server) maintainLoop() {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
 	nextProbe := time.Now()
 	for {
 		select {
 		case <-s.done:
 			return
-		case <-time.After(3 * time.Second):
+		case <-ticker.C:
 		}
 		s.peers.RemoveStale(30 * time.Second)
 		s.offers.ExpirePending(120 * time.Second)
+		s.offers.ExpireStaleActive(120*time.Second, 180*time.Second)
 		s.offers.PruneFinished(30 * time.Minute)
 
 		if time.Now().Before(nextProbe) {
@@ -309,7 +344,7 @@ func (s *Server) maintainLoop() {
 				continue
 			}
 			go func(p Peer) {
-				if np, err := s.probeAddress(fmt.Sprintf("%s:%d", p.IP, p.Port)); err == nil {
+				if np, err := s.probeAddress(net.JoinHostPort(p.IP, strconv.Itoa(p.Port))); err == nil {
 					np.Manual = true
 					s.peers.Upsert(np)
 				}

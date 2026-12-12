@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -117,12 +118,24 @@ func main() {
 		log.Printf("接收目录: %s", cfg.DownloadDir)
 	}
 
-	httpSrv := &http.Server{Handler: srv.handler()}
+	httpSrv := &http.Server{
+		Handler:           srv.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP 服务异常: %v", err)
 		}
 	}()
+
+	shutdown := func() {
+		ctx2, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx2)
+		stopCtx()
+		srv.stop()
+	}
 
 	if mode == "term" {
 		sigTerm := make(chan os.Signal, 1)
@@ -130,9 +143,11 @@ func main() {
 		go func() {
 			<-sigTerm
 			fmt.Println("\n再见！")
+			shutdown()
 			os.Exit(0)
 		}()
 		runTerminalMode(srv)
+		shutdown()
 		fmt.Println("已退出")
 		return
 	}
@@ -145,11 +160,7 @@ func main() {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
 	log.Println("正在退出…")
-	ctx2, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = httpSrv.Shutdown(ctx2)
-	stopCtx()
-	srv.stop()
+	shutdown()
 }
 
 // askMode 在交互式终端里询问使用 Web 还是终端模式；非终端环境默认 Web。
@@ -187,10 +198,10 @@ func listenOn(preferred int) (net.Listener, int, error) {
 }
 
 func lanIPs() []string {
-	var out []string
+	var v4, v6 []string
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return out
+		return nil
 	}
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
@@ -208,13 +219,19 @@ func lanIPs() []string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip != nil && ip.IsPrivate() {
-				out = append(out, ip.String())
+			if ip == nil || !ip.IsPrivate() {
+				continue
+			}
+			if ip.To4() != nil {
+				v4 = append(v4, ip.String())
+			} else {
+				v6 = append(v6, ip.String())
 			}
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(v4)
+	sort.Strings(v6)
+	return append(v4, v6...)
 }
 
 func localURLs(cfg *Config) string {
@@ -224,7 +241,7 @@ func localURLs(cfg *Config) string {
 	}
 	parts := make([]string, 0, len(ips))
 	for _, ip := range ips {
-		parts = append(parts, fmt.Sprintf("http://%s:%d", ip, cfg.Port))
+		parts = append(parts, "http://"+net.JoinHostPort(ip, strconv.Itoa(cfg.Port)))
 	}
 	return strings.Join(parts, " 或 ")
 }

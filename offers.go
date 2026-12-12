@@ -60,15 +60,28 @@ func NewOfferStore() *OfferStore {
 	return &OfferStore{byID: map[string]*Offer{}}
 }
 
+func cloneOffer(o *Offer) Offer {
+	cp := *o
+	if len(o.Files) > 0 {
+		cp.Files = make([]OfferFile, len(o.Files))
+		copy(cp.Files, o.Files)
+	}
+	return cp
+}
+
 func (s *OfferStore) CreateWithID(id, dir string, peer PeerSummary, files []OfferFile, total int64, status string) *Offer {
+	filesCopy := make([]OfferFile, len(files))
+	copy(filesCopy, files)
+	now := time.Now().Unix()
 	o := &Offer{
-		ID: id, Dir: dir, Peer: peer, Files: files, Total: total,
-		Status: status, Created: time.Now().Unix(), Updated: time.Now().Unix(),
+		ID: id, Dir: dir, Peer: peer, Files: filesCopy, Total: total,
+		Status: status, Created: now, Updated: now,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.byID[o.ID] = o
-	return o
+	cp := cloneOffer(o)
+	return &cp
 }
 
 func (s *OfferStore) Create(dir string, peer PeerSummary, files []OfferFile, total int64, status string) *Offer {
@@ -82,7 +95,7 @@ func (s *OfferStore) Snapshot(id string) (Offer, bool) {
 	if !ok {
 		return Offer{}, false
 	}
-	return *o, true
+	return cloneOffer(o), true
 }
 
 func (s *OfferStore) SetStatus(id, status, errMsg string) bool {
@@ -95,6 +108,40 @@ func (s *OfferStore) SetStatus(id, status, errMsg string) bool {
 	o.Status = status
 	o.Error = errMsg
 	o.Updated = time.Now().Unix()
+	return true
+}
+
+// CompareAndSwapStatus 仅在当前状态等于 expected 时原子更新为 target。
+// 返回更新后的快照（或当前快照）、以及是否成功切换。
+func (s *OfferStore) CompareAndSwapStatus(id, expected, target, errMsg string) (Offer, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.byID[id]
+	if !ok {
+		return Offer{}, false, false
+	}
+	if o.Status != expected {
+		return cloneOffer(o), true, false
+	}
+	o.Status = target
+	o.Error = errMsg
+	o.Updated = time.Now().Unix()
+	return cloneOffer(o), true, true
+}
+
+// Dismiss 从活跃列表移除已结束的传输单。
+func (s *OfferStore) Dismiss(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.byID[id]
+	if !ok {
+		return false
+	}
+	switch o.Status {
+	case StatusPending, StatusAccepted, StatusReceiving, StatusSending:
+		return false
+	}
+	delete(s.byID, id)
 	return true
 }
 
@@ -120,6 +167,31 @@ func (s *OfferStore) ExpirePending(maxAge time.Duration) {
 	}
 }
 
+// ExpireStaleActive 清理已接受但长期未开始、或传输停滞过久的僵尸传输单。
+func (s *OfferStore) ExpireStaleActive(acceptedMaxAge, stalledMaxAge time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	accCut := now.Add(-acceptedMaxAge).Unix()
+	stallCut := now.Add(-stalledMaxAge).Unix()
+	for _, o := range s.byID {
+		switch o.Status {
+		case StatusAccepted:
+			if o.Updated < accCut {
+				o.Status = StatusExpired
+				o.Error = "传输未在规定时间内开始"
+				o.Updated = now.Unix()
+			}
+		case StatusSending, StatusReceiving:
+			if o.Updated < stallCut {
+				o.Status = StatusFailed
+				o.Error = "传输超时中断"
+				o.Updated = now.Unix()
+			}
+		}
+	}
+}
+
 // PruneFinished 清理早已结束的传输单。
 func (s *OfferStore) PruneFinished(maxAge time.Duration) {
 	s.mu.Lock()
@@ -141,7 +213,7 @@ func (s *OfferStore) List() []Offer {
 	defer s.mu.Unlock()
 	out := make([]Offer, 0, len(s.byID))
 	for _, o := range s.byID {
-		out = append(out, *o)
+		out = append(out, cloneOffer(o))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Created != out[j].Created {
@@ -186,6 +258,12 @@ func (h *History) List() []HistoryEntry {
 	out := make([]HistoryEntry, len(h.entries))
 	copy(out, h.entries)
 	return out
+}
+
+func (h *History) Clear() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.entries = nil
 }
 
 // ---------- 文件名安全处理 ----------
@@ -237,6 +315,29 @@ func windowsReserved(name string) bool {
 		return true
 	}
 	return false
+}
+
+// createUniqueFile 原子地创建不重名的目标文件，避免并发接收时的 TOCTOU 覆盖。
+func createUniqueFile(path string) (*os.File, string, error) {
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+		return f, path, nil
+	} else if !os.IsExist(err) {
+		return nil, "", err
+	}
+	dir, file := filepath.Split(path)
+	ext := filepath.Ext(file)
+	base := strings.TrimSuffix(file, ext)
+	for i := 1; i <= 10000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
+		f, err := os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			return f, cand, nil
+		}
+		if !os.IsExist(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", errors.New("重名文件过多，无法分配文件名")
 }
 
 // uniquePath 遇到重名文件时生成 "name (1).ext"。
