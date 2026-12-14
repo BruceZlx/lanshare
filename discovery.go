@@ -23,6 +23,10 @@ func (s *Server) startAnnounce() error {
 		"name=" + cfg.Name,
 		"os=" + goosArch(),
 		"ver=" + s.version,
+		"fp=" + s.identity.CertSHA256,
+	}
+	if cfg.Pin != "" {
+		txt = append(txt, "pin=1")
 	}
 	instance := fmt.Sprintf("%s-%s", cfg.Name, shortID(cfg.ID))
 	server, err := zeroconf.Register(instance, mdnsService, mdnsDomain, cfg.Port, txt, nil)
@@ -90,7 +94,15 @@ func (s *Server) handleEntry(e *zeroconf.ServiceEntry) {
 	if port <= 0 || port > 65535 {
 		port = defaultPort
 	}
-	s.peers.Upsert(Peer{ID: id, Name: name, IP: ip, Port: port, OS: tv["os"]})
+	s.peers.Upsert(Peer{
+		ID:          id,
+		Name:        name,
+		IP:          ip,
+		Port:        port,
+		OS:          tv["os"],
+		CertFP:      strings.ToLower(strings.TrimSpace(tv["fp"])),
+		PinRequired: tv["pin"] == "1",
+	})
 }
 
 // pickIPv4 优先选择局域网私网地址。

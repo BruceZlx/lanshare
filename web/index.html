@@ -4,200 +4,192 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LanShare · 局域网互传</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234f8cff'/%3E%3Cpath d='M14 24h26l-7-7 5-5 16 16-16 16-5-5 7-7H14z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231d4ed8'/%3E%3Cpath d='M16 25h25l-6-6 4-4 13 13-13 13-4-4 6-6H16z' fill='%23fff'/%3E%3Cpath d='M48 43H23l6 6-4 4-13-13 13-13 4 4-6 6h25z' fill='%23fff' opacity='.55'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
-      <defs>
-        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-          <stop stop-color="#4f8cff"/>
-          <stop offset="1" stop-color="#8b5cf6"/>
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="16" fill="url(#g)"/>
-      <path d="M14 24h26l-7-7 5-5 16 16-16 16-5-5 7-7H14z" fill="#fff"/>
-      <path d="M50 44H24l7 7-5 5-16-16 16-16 5 5-7 7h26z" fill="#fff" opacity=".52"/>
-    </svg>
-    <div class="brand-text">
-      <div class="brand-title-row">
-        <h1>LanShare</h1>
-        <span id="conn-pill" class="conn-pill online" title="Service status">
-          <span class="dot"></span>
-          <span id="conn-text" data-i18n="connected">已连接</span>
-        </span>
-      </div>
-      <span class="sub" data-i18n="tagline">局域网内 P2P 极速互传，无需云端</span>
+<header class="topbar" id="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="9" fill="currentColor" class="mark-bg"/>
+        <path d="M9 14.5h13.5l-3.2-3.2 2.1-2.1 6.8 6.8-6.8 6.8-2.1-2.1 3.2-3.2H9z" fill="#fff"/>
+        <path d="M27 23.5H13.5l3.2 3.2-2.1 2.1-6.8-6.8 6.8-6.8 2.1 2.1-3.2 3.2H27z" fill="#fff" opacity=".55"/>
+      </svg>
+      <h1 class="brand-wordmark">LanShare</h1>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <span id="conn-status" class="conn-status online" data-i18n="connected">TLS 1.3 加密就绪</span>
     </div>
-  </div>
-  <div class="head-right">
-    <button id="self-chip" class="chip chip-btn" type="button" title="Settings">
-      <span class="self-dot"></span>
-      <span id="self-name">…</span>
-      <span id="auto-badge" class="chip-auto hidden" data-i18n="autoShort">自动接收</span>
-    </button>
-    <button id="btn-theme" class="btn icon-btn ghost" type="button" title="Toggle theme" aria-label="Toggle theme">
-      <svg id="icon-sun" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-      <svg id="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-    </button>
-    <select id="lang" aria-label="Language" title="Language">
-      <option value="zh">中文</option>
-      <option value="en">EN</option>
-    </select>
-    <button id="btn-settings" class="btn ghost" type="button">
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span data-i18n="settings">设置</span>
-    </button>
+
+    <nav class="head-controls" aria-label="Workspace controls">
+      <button id="self-trigger" class="text-control" type="button" title="Device settings">
+        <span id="self-name">…</span>
+        <span id="auto-indicator" class="auto-note hidden" data-i18n="autoNote">自动接收</span>
+      </button>
+      <button id="btn-theme" class="icon-control" type="button" title="Toggle theme" aria-label="Toggle theme">
+        <svg id="icon-sun" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg id="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <select id="lang" class="select-control" aria-label="Language" title="Language">
+        <option value="zh">中文</option>
+        <option value="en">EN</option>
+      </select>
+      <button id="btn-settings" class="btn ghost compact" type="button" data-i18n="settings">设置</button>
+    </nav>
   </div>
 </header>
 
-<main>
-  <section class="grid-top">
-    <div class="card" id="peers-card">
-      <div class="card-head">
-        <h2>
-          <span data-i18n="devices">附近设备</span>
-          <span id="peer-count" class="count-pill">0</span>
-        </h2>
-        <span class="radar-indicator" title="Auto discovery">
-          <span class="radar-dot"></span>
-          <span data-i18n="discovering">自动发现中</span>
-        </span>
+<main class="workspace">
+  <section class="workbench" aria-label="Transfer workbench">
+    <div class="pane pane-peers" id="peers-pane">
+      <div class="pane-head">
+        <h2 data-i18n="devices">附近设备</h2>
+        <span id="peer-summary" class="meta-text tabular">0 台在线</span>
       </div>
-      <div id="peers" class="peer-list">
+
+      <div id="peers" class="peer-list" role="listbox" aria-label="Nearby devices">
         <div class="empty" data-i18n="searching">正在搜索局域网设备…</div>
       </div>
+
       <div class="manual">
-        <div class="manual-hint" data-i18n="manualHint">搜索不到设备？输入对方 IP:端口 手动连接：</div>
+        <label class="manual-label" for="manual-addr" data-i18n="manualHint">未自动发现设备时，输入对方 IP:端口 连接</label>
         <div class="manual-row">
-          <input id="manual-addr" placeholder="192.168.1.5:8612" spellcheck="false" autocomplete="off">
+          <input id="manual-addr" class="field-input tabular" placeholder="192.168.1.5:8612" spellcheck="false" autocomplete="off">
           <button id="btn-add-peer" class="btn ghost" type="button" data-i18n="connect">连接</button>
         </div>
       </div>
     </div>
 
-    <div class="card" id="send-card">
-      <div class="card-head">
-        <div class="mode-tabs" role="tablist" aria-label="Send mode">
-          <button id="tab-file" class="mode-tab active" type="button" role="tab" aria-selected="true" data-mode="file">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span data-i18n="send">发送文件</span>
-          </button>
-          <button id="tab-text" class="mode-tab" type="button" role="tab" aria-selected="false" data-mode="text">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span data-i18n="sendTextTab">发送文本</span>
-          </button>
+    <div class="pane pane-send" id="send-pane">
+      <div class="pane-head">
+        <h2 id="send-heading" data-i18n="sendHeading">发送内容</h2>
+        <div class="segmented" role="tablist" aria-label="Send mode">
+          <button id="tab-file" class="seg-item active" type="button" role="tab" aria-selected="true" data-mode="file" data-i18n="tabFile">文件</button>
+          <button id="tab-text" class="seg-item" type="button" role="tab" aria-selected="false" data-mode="text" data-i18n="tabText">文本</button>
         </div>
-        <span id="selected-pill" class="target-pill hidden"></span>
       </div>
 
-      <div id="file-panel">
-        <div id="dropzone" tabindex="0" role="button" aria-label="Drop files or click to choose">
-          <div class="dz-icon-wrap">
-            <svg viewBox="0 0 24 24" class="dz-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-              <polyline points="17 8 12 3 7 8"/>
-              <line x1="12" y1="3" x2="12" y2="15"/>
-            </svg>
-          </div>
-          <div class="dz-hint" data-i18n="dropHint">将文件或文件夹拖到这里</div>
-          <div class="dz-sub" data-i18n="dropSub">支持多文件与整个文件夹，保留原始目录结构</div>
-          <div class="dz-actions">
-            <button id="btn-files" class="btn" type="button" data-i18n="chooseFiles">选择文件</button>
-            <button id="btn-folder" class="btn ghost" type="button" data-i18n="chooseFolder">选择文件夹</button>
+      <div id="file-panel" class="send-body">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files or click to choose">
+          <svg viewBox="0 0 24 24" class="dz-icon" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4"/>
+            <polyline points="7 9 12 4 17 9"/>
+            <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+          </svg>
+          <div class="dz-title" data-i18n="dropHint">将文件或文件夹拖放到此处</div>
+          <p class="dz-sub" data-i18n="dropSub">支持多文件与整个目录，原样保留文件夹结构</p>
+          <div class="dz-links">
+            <button id="btn-files" class="btn ghost compact" type="button" data-i18n="chooseFiles">选择文件</button>
+            <button id="btn-folder" class="btn ghost compact" type="button" data-i18n="chooseFolder">选择文件夹</button>
           </div>
           <input type="file" id="file-input" multiple hidden>
           <input type="file" id="folder-input" webkitdirectory multiple hidden>
         </div>
 
-        <div id="file-summary" class="file-summary hidden">
-          <span id="file-summary-text"></span>
-          <button id="btn-clear-files" class="link-btn" type="button" data-i18n="clearAll">清空</button>
+        <div id="file-summary" class="queue-bar hidden">
+          <span id="file-summary-text" class="meta-text tabular"></span>
+          <button id="btn-clear-files" class="text-action" type="button" data-i18n="clearAll">清空</button>
         </div>
-        <div id="file-list"></div>
+        <div id="file-list" class="file-list"></div>
       </div>
 
-      <div id="text-panel" class="hidden">
-        <textarea id="text-input" class="text-input" rows="6" spellcheck="false"></textarea>
-        <div class="text-toolbar">
-          <span id="text-meta" class="text-meta">0 字</span>
-          <div class="text-toolbar-actions">
-            <span class="shortcut-hint" data-i18n="textShortcut">Ctrl/⌘ + Enter 发送</span>
-            <button id="btn-paste-text" class="link-btn" type="button" data-i18n="paste">粘贴</button>
-            <button id="btn-clear-text" class="link-btn" type="button" data-i18n="clearAll">清空</button>
+      <div id="text-panel" class="send-body hidden">
+        <textarea id="text-input" class="text-input" rows="7" spellcheck="false"></textarea>
+        <div class="queue-bar">
+          <span id="text-meta" class="meta-text tabular">0 字 · 0 B</span>
+          <div class="text-actions">
+            <span class="meta-text shortcut-hint" data-i18n="textShortcut">Ctrl/⌘ + Enter 发送</span>
+            <button id="btn-paste-text" class="text-action" type="button" data-i18n="paste">粘贴</button>
+            <button id="btn-clear-text" class="text-action" type="button" data-i18n="clearAll">清空</button>
           </div>
         </div>
       </div>
 
-      <div id="send-bar">
+      <div class="send-footer">
+        <div id="pin-row" class="pin-row hidden">
+          <label class="field-label" for="send-pin" data-i18n="peerPinLabel">对方已开启口令保护，请输入传输口令</label>
+          <input id="send-pin" class="field-input" type="password" autocomplete="off" spellcheck="false">
+        </div>
         <div id="send-progress" class="send-progress hidden">
-          <div class="progress"><div class="bar" id="send-bar-fill"></div></div>
+          <div class="progress-track"><div class="progress-fill" id="send-bar-fill"></div></div>
           <div class="progress-meta">
-            <span id="send-progress-text"></span>
-            <button id="btn-cancel" class="btn tiny ghost" type="button" data-i18n="cancel">取消</button>
+            <span id="send-progress-text" class="meta-text tabular"></span>
+            <button id="btn-cancel" class="text-action danger-text" type="button" data-i18n="cancel">取消</button>
           </div>
         </div>
-        <button id="btn-send" class="btn primary" type="button" disabled data-i18n="sendToNone">请先选择目标设备</button>
+        <button id="btn-send" class="btn primary send-cta" type="button" disabled data-i18n="sendToNone">请先选择目标设备</button>
       </div>
     </div>
   </section>
 
-  <section class="card hidden" id="incoming-card">
-    <div class="card-head">
-      <h2>
-        <span data-i18n="incoming">活跃传输</span>
-        <span id="offer-count" class="count-pill">0</span>
-      </h2>
+  <section class="section-band hidden" id="incoming-card" aria-label="Active transfers">
+    <div class="section-head">
+      <h2 data-i18n="incoming">活跃传输</h2>
+      <span id="offer-summary" class="meta-text tabular"></span>
     </div>
-    <div id="offers"></div>
+    <div id="offers" class="list-surface"></div>
   </section>
 
-  <section class="card" id="history-card">
-    <div class="card-head">
-      <h2>
-        <span data-i18n="history">传输历史</span>
-        <span id="history-count" class="count-pill hidden">0</span>
-      </h2>
-      <button id="btn-clear-hist" class="link-btn hidden" type="button" data-i18n="clearHistory">清空记录</button>
+  <section class="section-band" id="history-card" aria-label="Transfer history">
+    <div class="section-head">
+      <div class="section-title-group">
+        <h2 data-i18n="history">传输历史</h2>
+        <span id="history-summary" class="meta-text tabular"></span>
+      </div>
+      <button id="btn-clear-hist" class="text-action hidden" type="button" data-i18n="clearHistory">清空记录</button>
     </div>
-    <div id="history"><div class="empty" data-i18n="noHistory">暂无传输记录</div></div>
+    <div id="history" class="list-surface">
+      <div class="empty" data-i18n="noHistory">暂无传输记录</div>
+    </div>
   </section>
 </main>
 
-<dialog id="settings-dialog">
+<dialog id="settings-dialog" aria-labelledby="settings-title">
   <div class="dialog-head">
-    <h2 data-i18n="settings">设置</h2>
-    <button id="btn-set-x" class="icon-close" type="button" aria-label="Close">✕</button>
+    <h2 id="settings-title" data-i18n="settings">设置</h2>
+    <button id="btn-set-x" class="icon-control" type="button" aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
     <label class="field">
-      <span data-i18n="deviceName">设备名称</span>
-      <input id="set-name" type="text" spellcheck="false" maxlength="64">
+      <span class="field-label" data-i18n="deviceName">设备名称</span>
+      <input id="set-name" class="field-input" type="text" spellcheck="false" maxlength="64">
     </label>
     <label class="field">
-      <span data-i18n="downloadDir">保存目录</span>
-      <input id="set-dir" type="text" spellcheck="false">
+      <span class="field-label" data-i18n="downloadDir">文件保存目录</span>
+      <input id="set-dir" class="field-input" type="text" spellcheck="false">
     </label>
     <label class="switch-row">
-      <div>
-        <div class="switch-title" data-i18n="autoAcceptTitle">自动接收</div>
-        <div class="switch-desc" data-i18n="autoAccept">不询问确认，收到文件直接保存到本地</div>
+      <div class="switch-copy">
+        <span class="switch-title" data-i18n="autoAcceptTitle">自动接收</span>
+        <span class="switch-desc" data-i18n="autoAccept">不弹窗确认，直接接收发来的文件与文本</span>
       </div>
       <input type="checkbox" id="set-auto" class="switch-input">
     </label>
+    <label class="field">
+      <div class="self-addr-head">
+        <span class="field-label" data-i18n="transferPin">传输口令（可选）</span>
+        <button id="btn-clear-pin" class="text-action danger-text hidden" type="button" data-i18n="clearPin">关闭口令</button>
+      </div>
+      <input id="set-pin" class="field-input" type="password" autocomplete="new-password" spellcheck="false" maxlength="64">
+    </label>
     <div class="self-addr">
       <div class="self-addr-head">
-        <span class="manual-hint" data-i18n="selfAddrHint">在其他设备上输入以下地址，可手动连接本机：</span>
-        <button id="btn-copy-addr" class="link-btn" type="button" data-i18n="copy">复制</button>
+        <span class="field-label" data-i18n="securityFp">本机 TLS 1.3 安全指纹</span>
+        <button id="btn-copy-fp" class="text-action" type="button" data-i18n="copy">复制</button>
       </div>
-      <code id="self-addr"></code>
+      <code id="self-fp" class="addr-box tabular"></code>
+    </div>
+    <div class="self-addr">
+      <div class="self-addr-head">
+        <span class="field-label" data-i18n="selfAddrHint">本机局域网地址（用于其他设备手动连接）</span>
+        <button id="btn-copy-addr" class="text-action" type="button" data-i18n="copy">复制</button>
+      </div>
+      <code id="self-addr" class="addr-box"></code>
     </div>
   </div>
   <div class="dialog-actions">
     <button id="btn-set-cancel" class="btn ghost" type="button" data-i18n="cancel">取消</button>
-    <button id="btn-set-save" class="btn primary" type="button" data-i18n="save">保存</button>
+    <button id="btn-set-save" class="btn primary" type="button" data-i18n="save">保存更改</button>
   </div>
 </dialog>
 

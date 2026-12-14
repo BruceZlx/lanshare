@@ -23,6 +23,7 @@ type Config struct {
 	Port        int    `json:"port"`
 	DownloadDir string `json:"download_dir"`
 	AutoAccept  bool   `json:"auto_accept"`
+	Pin         string `json:"pin,omitempty"` // 可选传输口令（设置后对方需提供一致口令才能发送）
 }
 
 func configDir() (string, error) {

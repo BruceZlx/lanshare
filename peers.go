@@ -14,19 +14,22 @@ const (
 
 // Peer 描述局域网中的一台设备。
 type Peer struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	IP       string `json:"ip"`
-	Port     int    `json:"port"`
-	OS       string `json:"os"`
-	Manual   bool   `json:"manual"` // 通过 IP 手动添加（mDNS 被禁用的网络里可用）
-	Self     bool   `json:"self"`
-	Online   bool   `json:"online"`
-	LastSeen int64  `json:"last_seen"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	IP          string `json:"ip"`
+	Port        int    `json:"port"`
+	OS          string `json:"os"`
+	CertFP      string `json:"cert_fp,omitempty"`      // 对端 TLS 证书 SHA-256 指纹
+	ShortFP     string `json:"short_fp,omitempty"`     // 短指纹（便于人工核验）
+	PinRequired bool   `json:"pin_required,omitempty"` // 对端是否开启传输口令保护
+	Manual      bool   `json:"manual"`                 // 通过 IP 手动添加（mDNS 被禁用的网络里可用）
+	Self        bool   `json:"self"`
+	Online      bool   `json:"online"`
+	LastSeen    int64  `json:"last_seen"`
 }
 
 func (p Peer) BaseURL() string {
-	return "http://" + net.JoinHostPort(p.IP, strconv.Itoa(p.Port))
+	return "https://" + net.JoinHostPort(p.IP, strconv.Itoa(p.Port))
 }
 
 func (p Peer) IsOnline() bool {
@@ -69,7 +72,17 @@ func (s *PeerStore) UpdateSelf(name string, port int) {
 	}
 }
 
-// Upsert 记录一次设备现身（mDNS 广播或手动添加探测成功）。
+func (s *PeerStore) UpdateSelfSecurity(certFP string, pinRequired bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if certFP != "" {
+		s.self.CertFP = certFP
+		s.self.ShortFP = formatShortFP(certFP)
+	}
+	s.self.PinRequired = pinRequired
+}
+
+// Upsert 记录一次设备现身（mDNS 广播、UDP 发现或手动添加探测成功）。
 func (s *PeerStore) Upsert(p Peer) {
 	if p.ID == "" {
 		return
@@ -79,8 +92,16 @@ func (s *PeerStore) Upsert(p Peer) {
 	if p.ID == s.self.ID {
 		return
 	}
-	if old, ok := s.byID[p.ID]; ok && old.Manual {
-		p.Manual = true
+	if old, ok := s.byID[p.ID]; ok {
+		if old.Manual {
+			p.Manual = true
+		}
+		if p.CertFP == "" && old.CertFP != "" {
+			p.CertFP = old.CertFP
+		}
+	}
+	if p.CertFP != "" {
+		p.ShortFP = formatShortFP(p.CertFP)
 	}
 	p.LastSeen = time.Now().Unix()
 	cp := p

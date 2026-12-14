@@ -45,6 +45,7 @@ type OfferFile struct {
 
 type Offer struct {
 	ID       string      `json:"id"`
+	Token    string      `json:"-"`              // 单次传输访问令牌（仅服务端校验，不向前端/第三方泄露）
 	Kind     string      `json:"kind,omitempty"` // file | text
 	Dir      string      `json:"dir"`            // in: 接收 / out: 发送
 	Peer     PeerSummary `json:"peer"`
@@ -77,11 +78,15 @@ func cloneOffer(o *Offer) Offer {
 }
 
 func (s *OfferStore) CreateWithID(id, dir string, peer PeerSummary, files []OfferFile, total int64, status string) *Offer {
+	return s.CreateWithIDAndToken(id, randomToken(), dir, peer, files, total, status)
+}
+
+func (s *OfferStore) CreateWithIDAndToken(id, token, dir string, peer PeerSummary, files []OfferFile, total int64, status string) *Offer {
 	filesCopy := make([]OfferFile, len(files))
 	copy(filesCopy, files)
 	now := time.Now().Unix()
 	o := &Offer{
-		ID: id, Kind: KindFile, Dir: dir, Peer: peer, Files: filesCopy, Total: total,
+		ID: id, Token: token, Kind: KindFile, Dir: dir, Peer: peer, Files: filesCopy, Total: total,
 		Status: status, Created: now, Updated: now,
 	}
 	s.mu.Lock()
@@ -103,7 +108,7 @@ func (s *OfferStore) CreateText(dir string, peer PeerSummary, text, status strin
 		recv = total
 	}
 	o := &Offer{
-		ID: randomID(), Kind: KindText, Dir: dir, Peer: peer,
+		ID: randomID(), Token: randomToken(), Kind: KindText, Dir: dir, Peer: peer,
 		Text: text, Total: total, Received: recv,
 		Status: status, Created: now, Updated: now,
 	}
@@ -112,6 +117,20 @@ func (s *OfferStore) CreateText(dir string, peer PeerSummary, text, status strin
 	s.byID[o.ID] = o
 	cp := cloneOffer(o)
 	return &cp
+}
+
+// VerifyToken 以常量时间校验传输单对应的随机令牌。
+func (s *OfferStore) VerifyToken(id, token string) (Offer, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.byID[id]
+	if !ok {
+		return Offer{}, false, false
+	}
+	if o.Token == "" || !constantTimeEqualStr(o.Token, token) {
+		return Offer{}, true, false
+	}
+	return cloneOffer(o), true, true
 }
 
 // AcceptPending 原子接受一个待确认传输单：文件类型转为 accepted，文本类型直接转为 done。

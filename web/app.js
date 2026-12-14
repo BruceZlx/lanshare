@@ -3,34 +3,43 @@
 /* ---------------- i18n ---------------- */
 const I18N = {
   zh: {
-    tagline: '局域网内 P2P 极速互传，无需云端',
-    connected: '已连接', reconnecting: '重连中…',
-    autoShort: '自动接收',
-    devices: '附近设备', discovering: '自动发现中',
-    send: '发送文件', sendTextTab: '发送文本', incoming: '活跃传输', history: '传输历史',
+    connected: 'TLS 1.3 加密就绪', reconnecting: '服务重连中…',
+    autoNote: '自动接收',
+    devices: '附近设备',
+    sendHeading: '发送内容', tabFile: '文件', tabText: '文本',
+    incoming: '活跃传输', history: '传输历史',
     settings: '设置', searching: '正在搜索局域网设备…',
-    onlySelfHint: '在同一局域网的其他设备上启动 LanShare，即可自动出现在此处',
-    dropHint: '将文件或文件夹拖到这里',
-    dropSub: '支持多文件与整个文件夹，保留原始目录结构',
+    peersOnline: (n) => `${n} 台在线`,
+    onlySelfHint: '在同一局域网的其他设备上运行 LanShare，即可自动出现在上方列表中。',
+    dropHint: '将文件或文件夹拖放到此处',
+    dropSub: '支持多文件与整个目录，原样保留文件夹结构',
     chooseFiles: '选择文件', chooseFolder: '选择文件夹',
-    textPlaceholder: '输入或粘贴要发送的文本、链接、代码片段…',
+    textPlaceholder: '输入或粘贴要发送的文本、链接或代码片段…',
     textShortcut: 'Ctrl/⌘ + Enter 发送',
     paste: '粘贴', pasteFail: '无法读取剪贴板，请直接按 Ctrl/⌘+V 粘贴',
     clearAll: '清空', clearHistory: '清空记录',
-    sendToNone: '请先在左侧选择目标设备', sendTo: '发送到 ', sendTextTo: '发送文本到 ', cancel: '取消',
+    sendToNone: '请先选择目标设备', sendTo: '发送到 ', sendTextTo: '发送文本到 ', cancel: '取消',
+    peerPinLabel: '对方已开启口令保护，请输入传输口令',
+    peerPinPlaceholder: '输入对方设置的传输口令',
+    pinRequiredRole: '需口令',
+    transferPin: '传输口令（可选，公共网络建议开启）',
+    pinUnsetPlaceholder: '未设置；输入口令以开启保护',
+    pinSetPlaceholder: '已开启口令保护；留空保持不变，输入新口令可修改',
+    clearPin: '关闭口令', pinCleared: '已关闭口令保护',
+    securityFp: '本机 TLS 1.3 安全指纹（可在对端设备核对防中间人）',
     connect: '连接', connecting: '连接中…',
-    manualHint: '搜索不到设备？输入对方 IP:端口 手动连接：',
-    deviceName: '设备名称', downloadDir: '保存目录',
+    manualHint: '未自动发现设备时，输入对方 IP:端口 连接',
+    deviceName: '设备名称', downloadDir: '文件保存目录',
     autoAcceptTitle: '自动接收',
-    autoAccept: '不询问确认，收到文件或文本直接接收',
-    save: '保存', copy: '复制', copyTextBtn: '复制文本', copied: '已复制', copyFail: '复制失败，请手动选中复制',
+    autoAccept: '不弹窗确认，直接接收发来的文件与文本',
+    save: '保存更改', copy: '复制', copyTextBtn: '复制文本', copied: '已复制', copyFail: '复制失败，请手动选中复制',
     acceptAndCopy: '接受并复制', acceptedAndCopied: '已接受并复制到剪贴板',
     textTag: '文本', noText: '请先输入要发送的文本内容',
     textTooLarge: '文本不能超过 2 MB',
     textMeta: (chars, size) => `${chars} 字 · ${size}`,
     textCount: (chars) => `${chars} 字`,
     thisDevice: '本机', offline: '离线', manual: '手动',
-    selfAddrHint: '在其他设备上输入以下地址，可手动连接本机：',
+    selfAddrHint: '本机局域网地址（用于其他设备手动连接）',
     noHistory: '暂无传输记录',
     noFiles: '请先选择要发送的文件',
     preparing: '正在等待对方确认…', sendingNow: '正在发送…',
@@ -39,46 +48,56 @@ const I18N = {
     sendOk: '发送成功', sendTextOk: '文本已发送', sendFail: '发送失败：',
     filesCount: (n) => `${n} 个文件`,
     queueSummary: (n, size) => `已选 ${n} 个文件 · 共 ${size}`,
+    offersCount: (n) => `${n} 项进行中`,
+    historyCount: (n) => `最近 ${n} 条`,
     histMore: (first, n) => `${first} 等 ${n} 项`,
-    targetLabel: (name) => `目标：${name}`,
     accept: '接受', reject: '拒绝',
     to: '发给', from: '来自',
     waiting: '等待确认', accepted: '已接受', receiving: '接收中', sending: '发送中',
-    done: '完成', failed: '失败', rejectedShort: '已拒绝', expiredShort: '已过期',
+    done: '已完成', failed: '失败', rejectedShort: '已拒绝', expiredShort: '已过期',
     addedPeer: '已连接设备', addFail: '连接失败：', removedPeer: '已移除设备',
     settingsSaved: '设置已保存', thisMachine: '这是本机',
     historyCleared: '已清空传输历史',
     removePeerTip: '移除该设备', dismissTip: '关闭此条记录',
   },
   en: {
-    tagline: 'Fast P2P file transfer over LAN, no cloud',
-    connected: 'Online', reconnecting: 'Reconnecting…',
-    autoShort: 'Auto',
-    devices: 'Nearby Devices', discovering: 'Discovering',
-    send: 'Send Files', sendTextTab: 'Send Text', incoming: 'Active Transfers', history: 'History',
+    connected: 'TLS 1.3 encrypted', reconnecting: 'Reconnecting…',
+    autoNote: 'Auto-accept',
+    devices: 'Nearby devices',
+    sendHeading: 'Send', tabFile: 'Files', tabText: 'Text',
+    incoming: 'Active transfers', history: 'History',
     settings: 'Settings', searching: 'Searching for LAN devices…',
-    onlySelfHint: 'Run LanShare on another device on the same LAN to discover it automatically',
-    dropHint: 'Drag files or folders here',
-    dropSub: 'Supports multiple files and folders while keeping directory structure',
-    chooseFiles: 'Choose Files', chooseFolder: 'Choose Folder',
-    textPlaceholder: 'Type or paste text, links, or snippets to send…',
+    peersOnline: (n) => `${n} online`,
+    onlySelfHint: 'Run LanShare on another device on the same network and it will appear here automatically.',
+    dropHint: 'Drop files or folders here',
+    dropSub: 'Supports multiple files and folders with original directory structure',
+    chooseFiles: 'Choose files', chooseFolder: 'Choose folder',
+    textPlaceholder: 'Type or paste text, links, or code snippets to send…',
     textShortcut: 'Ctrl/⌘ + Enter to send',
     paste: 'Paste', pasteFail: 'Unable to read clipboard; press Ctrl/⌘+V to paste',
-    clearAll: 'Clear', clearHistory: 'Clear History',
+    clearAll: 'Clear', clearHistory: 'Clear history',
     sendToNone: 'Select a target device first', sendTo: 'Send to ', sendTextTo: 'Send text to ', cancel: 'Cancel',
+    peerPinLabel: 'This device requires a transfer PIN',
+    peerPinPlaceholder: 'Enter peer transfer PIN',
+    pinRequiredRole: 'PIN',
+    transferPin: 'Transfer PIN (optional, recommended on public LAN)',
+    pinUnsetPlaceholder: 'Not set; enter a PIN to require verification',
+    pinSetPlaceholder: 'PIN active; leave blank to keep current PIN',
+    clearPin: 'Disable PIN', pinCleared: 'Transfer PIN disabled',
+    securityFp: 'Device TLS 1.3 fingerprint (verify on peer to prevent MITM)',
     connect: 'Connect', connecting: 'Connecting…',
-    manualHint: 'Can’t find a device? Enter peer IP:port to connect manually:',
-    deviceName: 'Device Name', downloadDir: 'Download Directory',
-    autoAcceptTitle: 'Auto Accept',
+    manualHint: 'Can’t find a device? Enter peer IP:port to connect',
+    deviceName: 'Device name', downloadDir: 'Download directory',
+    autoAcceptTitle: 'Auto accept',
     autoAccept: 'Receive incoming files and text directly without prompting',
-    save: 'Save', copy: 'Copy', copyTextBtn: 'Copy Text', copied: 'Copied', copyFail: 'Copy failed, please copy manually',
-    acceptAndCopy: 'Accept & Copy', acceptedAndCopied: 'Accepted and copied to clipboard',
+    save: 'Save changes', copy: 'Copy', copyTextBtn: 'Copy text', copied: 'Copied', copyFail: 'Copy failed, please copy manually',
+    acceptAndCopy: 'Accept & copy', acceptedAndCopied: 'Accepted and copied to clipboard',
     textTag: 'Text', noText: 'Enter some text to send first',
     textTooLarge: 'Text exceeds 2 MB limit',
     textMeta: (chars, size) => `${chars} chars · ${size}`,
     textCount: (chars) => `${chars} chars`,
-    thisDevice: 'This device', offline: 'offline', manual: 'manual',
-    selfAddrHint: 'Enter this address on other devices to connect manually:',
+    thisDevice: 'This device', offline: 'Offline', manual: 'Manual',
+    selfAddrHint: 'Local network addresses for manual connection',
     noHistory: 'No transfers yet',
     noFiles: 'Choose files to send first',
     preparing: 'Waiting for peer approval…', sendingNow: 'Sending…',
@@ -87,8 +106,9 @@ const I18N = {
     sendOk: 'Sent successfully', sendTextOk: 'Text sent', sendFail: 'Send failed: ',
     filesCount: (n) => `${n} file${n > 1 ? 's' : ''}`,
     queueSummary: (n, size) => `${n} file${n > 1 ? 's' : ''} · ${size}`,
+    offersCount: (n) => `${n} active`,
+    historyCount: (n) => `${n} recent`,
     histMore: (first, n) => `${first} and ${n - 1} more`,
-    targetLabel: (name) => `To: ${name}`,
     accept: 'Accept', reject: 'Reject',
     to: 'to', from: 'from',
     waiting: 'Pending', accepted: 'Accepted', receiving: 'Receiving', sending: 'Sending',
@@ -104,13 +124,14 @@ const I18N = {
 const state = {
   lang: localStorage.getItem('lanshare-lang') ||
     (navigator.language && navigator.language.startsWith('zh') ? 'zh' : 'en'),
-  theme: localStorage.getItem('lanshare-theme') || 'dark',
+  theme: localStorage.getItem('lanshare-theme') || 'light',
   connected: true,
   info: null,
   peers: [],
   offers: [],
   history: [],
   selected: null,
+  peerPins: {},       // peerId -> session-cached PIN
   sendMode: 'file',   // 'file' | 'text'
   files: [],          // {file: File, rel: string}
   offerSpeed: {},     // id -> {t, bytes, speed}
@@ -204,11 +225,12 @@ function escapeHtml(s) {
   }[c]));
 }
 
-function hueFromId(id) {
+function peerTone(id) {
+  const palette = ['#1d4ed8', '#0f766e', '#334155', '#4338ca', '#b45309', '#1e40af', '#047857'];
   let h = 0;
   const str = String(id || '');
-  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 360;
-  return h;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
 }
 
 function osLabel(osStr) {
@@ -217,6 +239,14 @@ function osLabel(osStr) {
   if (s.startsWith('windows')) return 'Windows';
   if (s.startsWith('linux')) return 'Linux';
   return osStr || '';
+}
+
+function utf8ByteLength(str) {
+  return new TextEncoder().encode(str || '').length;
+}
+
+function charCount(str) {
+  return [...(str || '')].length;
 }
 
 /* ---------------- theme & i18n ---------------- */
@@ -235,6 +265,7 @@ function applyI18n() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
   $('#lang').value = state.lang;
   $('#text-input').placeholder = t('textPlaceholder');
+  $('#send-pin').placeholder = t('peerPinPlaceholder');
   updateTextMeta();
   renderConnection();
   renderFileList();
@@ -256,10 +287,10 @@ function setConnected(ok) {
 }
 
 function renderConnection() {
-  const pill = $('#conn-pill');
-  pill.classList.toggle('online', state.connected);
-  pill.classList.toggle('offline', !state.connected);
-  $('#conn-text').textContent = state.connected ? t('connected') : t('reconnecting');
+  const el = $('#conn-status');
+  el.classList.toggle('online', state.connected);
+  el.classList.toggle('offline', !state.connected);
+  el.textContent = state.connected ? t('connected') : t('reconnecting');
 }
 
 async function refresh() {
@@ -323,7 +354,7 @@ const renderCache = {};
 function renderSelf() {
   if (!state.info) return;
   $('#self-name').textContent = state.info.name || 'LanShare';
-  $('#auto-badge').classList.toggle('hidden', !state.info.auto_accept);
+  $('#auto-indicator').classList.toggle('hidden', !state.info.auto_accept);
 }
 
 function getSelectedOnlinePeer() {
@@ -333,7 +364,7 @@ function getSelectedOnlinePeer() {
 function renderPeers() {
   const box = $('#peers');
   const othersOnline = state.peers.filter((p) => !p.self && p.online).length;
-  $('#peer-count').textContent = String(othersOnline);
+  $('#peer-summary').textContent = t('peersOnline', othersOnline);
 
   const key = state.lang + ':' + JSON.stringify({ p: state.peers, s: state.selected });
   if (renderCache.peers === key) return;
@@ -352,37 +383,48 @@ function renderPeers() {
     el.className = 'peer' + (p.self ? ' self' : '') +
       (!p.self && !p.online ? ' offline' : '') +
       (isSel ? ' selected' : '');
-    const badges = [];
-    if (p.self) badges.push(`<span class="badge self">${escapeHtml(t('thisDevice'))}</span>`);
-    if (!p.self && p.manual) badges.push(`<span class="badge manual">${escapeHtml(t('manual'))}</span>`);
-    if (!p.self && !p.online) badges.push(`<span class="badge offline">${escapeHtml(t('offline'))}</span>`);
-    const hue = hueFromId(p.id);
-    const subParts = [osLabel(p.os), `${p.ip}:${p.port}`].filter(Boolean).join(' · ');
+    if (!p.self) {
+      el.setAttribute('role', 'option');
+      el.setAttribute('aria-selected', String(isSel));
+    }
+
+    const roles = [];
+    if (p.self) roles.push(t('thisDevice'));
+    if (p.pin_required) roles.push(t('pinRequiredRole'));
+    if (!p.self && p.manual) roles.push(t('manual'));
+    if (!p.self && !p.online) roles.push(t('offline'));
+    const roleHtml = roles.length
+      ? `<span class="peer-role${p.self ? ' is-self' : ''}">${escapeHtml(roles.join(' · '))}</span>`
+      : '';
+
+    const displayIP = (p.self && state.info && state.info.addrs && state.info.addrs.length)
+      ? state.info.addrs[0]
+      : p.ip;
+    const shortFp = p.short_fp || (p.self && state.info ? state.info.short_fp : '');
+    const subParts = [osLabel(p.os), `${displayIP}:${p.port}`, shortFp].filter(Boolean).join(' · ');
+    const bgStyle = p.self ? '' : ` style="background:${peerTone(p.id)}"`;
     el.innerHTML = `
-      <div class="avatar" style="${p.self ? '' : `background:linear-gradient(135deg,hsl(${hue},68%,54%),hsl(${(hue + 52) % 360},68%,44%))`}">
-        ${escapeHtml((p.name || '?')[0].toUpperCase())}
-        <span class="avatar-dot"></span>
-      </div>
+      <div class="avatar"${bgStyle}>${escapeHtml((p.name || '?')[0].toUpperCase())}</div>
       <div class="peer-info">
-        <div class="peer-name">
-          <span class="peer-name-text" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-          ${badges.join('')}
+        <div class="peer-name-row">
+          <span class="peer-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+          ${roleHtml}
         </div>
-        <div class="peer-sub">${escapeHtml(subParts)}</div>
+        <div class="peer-sub tabular">${escapeHtml(subParts)}</div>
       </div>
       <div class="peer-actions">
-        ${isSel ? '<span class="tick" aria-label="Selected">✓</span>' : ''}
-        ${!p.self && p.manual ? `<button class="peer-rm" type="button" data-rm="${escapeHtml(p.id)}" title="${escapeHtml(t('removePeerTip'))}">✕</button>` : ''}
+        ${isSel ? '<span class="peer-check" aria-label="Selected">✓</span>' : ''}
+        ${!p.self && p.manual ? `<button class="row-close" type="button" data-rm="${escapeHtml(p.id)}" title="${escapeHtml(t('removePeerTip'))}" aria-label="${escapeHtml(t('removePeerTip'))}">✕</button>` : ''}
       </div>`;
     if (!p.self) {
       el.addEventListener('click', (e) => {
-        if (e.target.closest('.peer-rm')) return;
+        if (e.target.closest('.row-close')) return;
         if (!p.online) return;
         state.selected = state.selected === p.id ? null : p.id;
         renderPeers();
         updateSendButton();
       });
-      const rmBtn = el.querySelector('.peer-rm');
+      const rmBtn = el.querySelector('.row-close');
       if (rmBtn) {
         rmBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
@@ -401,19 +443,11 @@ function renderPeers() {
   }
   if (!hasOthers) {
     const hint = document.createElement('div');
-    hint.className = 'peer-hint-empty';
+    hint.className = 'peer-empty-note';
     hint.textContent = t('onlySelfHint');
     box.appendChild(hint);
   }
   updateSendButton();
-}
-
-function utf8ByteLength(str) {
-  return new TextEncoder().encode(str || '').length;
-}
-
-function charCount(str) {
-  return [...(str || '')].length;
 }
 
 function setSendMode(mode) {
@@ -436,25 +470,30 @@ function updateTextMeta() {
 
 function updateSendButton() {
   const btn = $('#btn-send');
-  const pill = $('#selected-pill');
+  const pinRow = $('#pin-row');
+  const pinInput = $('#send-pin');
   const peer = getSelectedOnlinePeer();
-  if (peer) {
-    pill.textContent = t('targetLabel', peer.name);
-    pill.classList.remove('hidden');
-  } else {
-    pill.classList.add('hidden');
+  const needPin = Boolean(peer && peer.pin_required);
+  pinRow.classList.toggle('hidden', !needPin);
+  if (needPin && pinInput.dataset.peerId !== peer.id) {
+    pinInput.dataset.peerId = peer.id;
+    pinInput.value = state.peerPins[peer.id] || '';
+  } else if (!needPin) {
+    pinInput.dataset.peerId = '';
   }
+
   if (sending || state.xhr) {
     btn.disabled = true;
     return;
   }
+  const pinMissing = needPin && !(pinInput.value || '').trim();
   if (state.sendMode === 'text') {
     const hasText = ($('#text-input').value || '').trim().length > 0;
-    btn.disabled = !peer || !hasText;
+    btn.disabled = !peer || !hasText || pinMissing;
     btn.textContent = peer ? `${t('sendTextTo')}${peer.name}` : t('sendToNone');
     return;
   }
-  btn.disabled = !peer || !state.files.length;
+  btn.disabled = !peer || !state.files.length || pinMissing;
   btn.textContent = peer
     ? `${t('sendTo')}${peer.name}${state.files.length ? ` (${state.files.length})` : ''}`
     : t('sendToNone');
@@ -495,7 +534,7 @@ function renderOffers() {
   if (renderCache.offers === sig && isVisible === shouldBeVisible) return;
   renderCache.offers = sig;
 
-  $('#offer-count').textContent = String(list.length);
+  $('#offer-summary').textContent = t('offersCount', list.length);
   card.classList.toggle('hidden', !shouldBeVisible);
   box.innerHTML = '';
 
@@ -510,35 +549,32 @@ function renderOffers() {
     const speed = (!isText && (o.status === 'receiving' || o.status === 'sending'))
       ? offerSpeed(o.id, now, o.received) : 0;
     const pct = o.total > 0 ? Math.min(100, (o.received / o.total) * 100) : (o.status === 'done' ? 100 : 0);
-    const arrow = isText ? 'T' : (o.dir === 'in' ? '↓' : '↑');
-    const dirClass = o.dir === 'in' ? 'in' : 'out';
     const files = o.files || [];
 
     let title;
     let sub;
     if (isText) {
-      title = `${escapeHtml(t('from'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · <span class="kind-badge">${escapeHtml(t('textTag'))}</span> ${escapeHtml(t('textCount', charCount(o.text)))} (${fmtSize(o.total)})`;
-      sub = fmtTime(o.created);
+      title = `${escapeHtml(t('from'))} <span class="offer-peer">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('textTag'))}`;
+      sub = `${t('textCount', charCount(o.text))} · ${fmtSize(o.total)} · ${fmtTime(o.created)}`;
     } else {
-      title = o.dir === 'in'
-        ? `${escapeHtml(t('from'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`
-        : `${escapeHtml(t('to'))} <span class="peer-name">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`;
+      const dirLabel = o.dir === 'in' ? t('from') : t('to');
+      title = `${escapeHtml(dirLabel)} <span class="offer-peer">${escapeHtml(o.peer.name)}</span> · ${escapeHtml(t('filesCount', files.length))} (${fmtSize(o.total)})`;
       sub = `${files.map((f) => f.name).slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`;
     }
 
     const showBar = !isText && ['receiving', 'sending', 'done'].includes(o.status);
     const bar = showBar ? `
       <div class="offer-progress">
-        <div class="progress"><div class="bar ${o.status === 'done' ? 'done' : ''}" style="width:${o.status === 'done' ? 100 : pct.toFixed(1)}%"></div></div>
+        <div class="progress-track"><div class="progress-fill ${o.status === 'done' ? 'done' : ''}" style="width:${o.status === 'done' ? 100 : pct.toFixed(1)}%"></div></div>
         <div class="progress-meta">
-          <span>${fmtSize(o.status === 'done' ? o.total : o.received)} / ${fmtSize(o.total)}${speed ? ' · ' + fmtSpeed(speed) : ''}</span>
-          <span>${o.status === 'done' ? '100%' : `${pct.toFixed(0)}%`}</span>
+          <span class="meta-text tabular">${fmtSize(o.status === 'done' ? o.total : o.received)} / ${fmtSize(o.total)}${speed ? ' · ' + fmtSpeed(speed) : ''}</span>
+          <span class="meta-text tabular">${o.status === 'done' ? '100%' : `${pct.toFixed(0)}%`}</span>
         </div>
       </div>` : '';
     const textBox = isText && o.text && (o.status === 'done' || o.status === 'pending')
       ? `<pre class="offer-text-box ${o.status === 'pending' ? 'pending-preview' : ''}">${escapeHtml(o.text)}</pre>`
       : '';
-    const err = o.error ? `<div class="error">${escapeHtml(o.error)}</div>` : '';
+    const err = o.error ? `<div class="offer-error">${escapeHtml(o.error)}</div>` : '';
     const canDismiss = ['done', 'failed', 'rejected', 'expired'].includes(o.status);
     const el = document.createElement('div');
     el.className = 'offer' + (o.status === 'pending' ? ' is-pending' : '');
@@ -546,28 +582,27 @@ function renderOffers() {
     let sideActions = '';
     if (o.status === 'pending' && isText) {
       sideActions = `
-        <button class="btn tiny primary" type="button" data-act="accept-copy">${escapeHtml(t('acceptAndCopy'))}</button>
-        <button class="btn tiny ghost" type="button" data-act="accept">${escapeHtml(t('accept'))}</button>
-        <button class="btn tiny danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
+        <button class="btn compact primary" type="button" data-act="accept-copy">${escapeHtml(t('acceptAndCopy'))}</button>
+        <button class="btn compact ghost" type="button" data-act="accept">${escapeHtml(t('accept'))}</button>
+        <button class="btn compact danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
     } else if (o.status === 'pending') {
       sideActions = `
-        <button class="btn tiny primary" type="button" data-act="accept">${escapeHtml(t('accept'))} ✓</button>
-        <button class="btn tiny danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
+        <button class="btn compact primary" type="button" data-act="accept">${escapeHtml(t('accept'))}</button>
+        <button class="btn compact danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
     } else if (isText && o.status === 'done' && o.text) {
-      sideActions = `<button class="btn tiny" type="button" data-act="copy">${escapeHtml(t('copyTextBtn'))}</button>`;
+      sideActions = `<button class="btn compact ghost" type="button" data-act="copy">${escapeHtml(t('copyTextBtn'))}</button>`;
     }
 
     el.innerHTML = `
-      <div class="dir ${dirClass}">${arrow}</div>
       <div class="offer-main">
         <div class="offer-title">${title}</div>
-        <div class="offer-sub">${escapeHtml(sub)}</div>
+        <div class="offer-sub tabular">${escapeHtml(sub)}</div>
         ${err}
       </div>
       <div class="offer-side">
         ${sideActions}
-        <span class="status-chip ${escapeHtml(o.status)}">${escapeHtml(t(STATUS_I18N[o.status] || o.status))}</span>
-        ${canDismiss ? `<button class="peer-rm" type="button" data-act="dismiss" title="${escapeHtml(t('dismissTip'))}">✕</button>` : ''}
+        <span class="offer-status ${escapeHtml(o.status)}">${escapeHtml(t(STATUS_I18N[o.status] || o.status))}</span>
+        ${canDismiss ? `<button class="row-close" type="button" data-act="dismiss" title="${escapeHtml(t('dismissTip'))}" aria-label="${escapeHtml(t('dismissTip'))}">✕</button>` : ''}
       </div>
       ${textBox}
       ${bar}`;
@@ -624,14 +659,13 @@ function renderOffers() {
 
 function renderHistory() {
   const box = $('#history');
-  const countPill = $('#history-count');
+  const summary = $('#history-summary');
   const clearBtn = $('#btn-clear-hist');
   const sig = state.lang + ':' + JSON.stringify(state.history);
   if (renderCache.history === sig) return;
   renderCache.history = sig;
 
-  countPill.textContent = String(state.history.length);
-  countPill.classList.toggle('hidden', state.history.length === 0);
+  summary.textContent = state.history.length ? t('historyCount', state.history.length) : '';
   clearBtn.classList.toggle('hidden', state.history.length === 0);
 
   if (!state.history.length) {
@@ -648,12 +682,12 @@ function renderHistory() {
       const preview = String(h.text || '').replace(/\s+/g, ' ').trim();
       const short = preview.length > 90 ? preview.slice(0, 90) + '…' : preview;
       el.innerHTML = `
-        <div class="dir ${h.dir === 'in' ? 'in' : 'out'}">T</div>
+        <div class="hist-dir ${h.dir === 'in' ? 'in' : 'out'}" aria-hidden="true">${h.dir === 'in' ? '↓' : '↑'}</div>
         <div class="h-main">
-          <div class="h-title" title="${escapeHtml(h.text || '')}"><span class="kind-badge">${escapeHtml(t('textTag'))}</span>${escapeHtml(short)}</div>
-          <div class="h-sub">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${escapeHtml(t('textCount', charCount(h.text)))} · ${fmtTime(h.time)}</div>
+          <div class="h-title" title="${escapeHtml(h.text || '')}">${escapeHtml(short)}</div>
+          <div class="h-sub tabular">${escapeHtml(t('textTag'))} · ${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${escapeHtml(t('textCount', charCount(h.text)))} · ${fmtTime(h.time)}</div>
         </div>
-        ${h.text ? `<button class="btn tiny ghost" type="button" data-hcopy="1">${escapeHtml(t('copy'))}</button>` : ''}
+        ${h.text ? `<button class="text-action" type="button" data-hcopy="1">${escapeHtml(t('copy'))}</button>` : ''}
         <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
       const copyBtn = el.querySelector('[data-hcopy]');
       if (copyBtn) {
@@ -672,10 +706,10 @@ function renderHistory() {
       const firstName = basename(firstRaw);
       const label = files.length <= 1 ? firstName : t('histMore', firstName, files.length);
       el.innerHTML = `
-        <div class="dir ${h.dir === 'in' ? 'in' : 'out'}">${h.dir === 'in' ? '↓' : '↑'}</div>
+        <div class="hist-dir ${h.dir === 'in' ? 'in' : 'out'}" aria-hidden="true">${h.dir === 'in' ? '↓' : '↑'}</div>
         <div class="h-main">
           <div class="h-title" title="${escapeHtml(files.join('\n'))}">${escapeHtml(label)}</div>
-          <div class="h-sub">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${fmtSize(h.total)} · ${fmtTime(h.time)}</div>
+          <div class="h-sub tabular">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${fmtSize(h.total)} · ${fmtTime(h.time)}</div>
         </div>
         <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
     }
@@ -711,13 +745,10 @@ function renderFileList() {
     const el = document.createElement('div');
     el.className = 'file-item';
     el.innerHTML = `
-      <span class="ficon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-      </span>
       <span class="fname" title="${escapeHtml(f.rel)}">${escapeHtml(f.rel)}</span>
-      <span class="fsize">${fmtSize(f.file.size)}</span>
-      <button class="rm" type="button" title="Remove">✕</button>`;
-    el.querySelector('.rm').addEventListener('click', () => {
+      <span class="fsize tabular">${fmtSize(f.file.size)}</span>
+      <button class="row-close" type="button" title="Remove" aria-label="Remove">✕</button>`;
+    el.querySelector('.row-close').addEventListener('click', () => {
       state.files.splice(i, 1);
       renderFileList();
     });
@@ -807,6 +838,9 @@ async function send() {
   state.prepCtrl = ctrl;
   $('#btn-cancel').onclick = () => ctrl.abort();
 
+  const pin = peer.pin_required ? ($('#send-pin').value || '').trim() : '';
+  if (pin) state.peerPins[peer.id] = pin;
+
   try {
     const prep = await api('/api/send/prepare', {
       method: 'POST',
@@ -814,6 +848,7 @@ async function send() {
       body: JSON.stringify({
         target: peer.id,
         files: state.files.map((f) => ({ name: f.rel, size: f.file.size })),
+        pin,
       }),
     });
     state.prepCtrl = null;
@@ -857,11 +892,14 @@ async function sendText(peer) {
   state.prepCtrl = ctrl;
   $('#btn-cancel').onclick = () => ctrl.abort();
 
+  const pin = peer.pin_required ? ($('#send-pin').value || '').trim() : '';
+  if (pin) state.peerPins[peer.id] = pin;
+
   try {
     const res = await api('/api/send/text', {
       method: 'POST',
       signal: ctrl.signal,
-      body: JSON.stringify({ target: peer.id, text: content }),
+      body: JSON.stringify({ target: peer.id, text: content, pin }),
     });
     state.prepCtrl = null;
     if (res.status === 'done' || res.status === 'accepted') {
@@ -959,12 +997,17 @@ function fillSettings() {
   $('#set-name').value = state.info.name || '';
   $('#set-dir').value = state.info.download_dir || '';
   $('#set-auto').checked = !!state.info.auto_accept;
+  const pinInput = $('#set-pin');
+  pinInput.value = '';
+  pinInput.placeholder = state.info.pin_enabled ? t('pinSetPlaceholder') : t('pinUnsetPlaceholder');
+  $('#btn-clear-pin').classList.toggle('hidden', !state.info.pin_enabled);
+  $('#self-fp').textContent = state.info.short_fp || '';
   const addrs = (state.info.addrs && state.info.addrs.length)
     ? state.info.addrs.map((ip) => {
       const host = ip.includes(':') ? `[${ip}]` : ip;
-      return `http://${host}:${state.info.port}`;
+      return `${host}:${state.info.port}`;
     }).join('\n')
-    : `http://127.0.0.1:${state.info.port}`;
+    : `127.0.0.1:${state.info.port}`;
   $('#self-addr').textContent = addrs;
 }
 
@@ -972,13 +1015,16 @@ async function saveSettings() {
   const btn = $('#btn-set-save');
   btn.disabled = true;
   try {
+    const payload = {
+      name: $('#set-name').value.trim(),
+      download_dir: $('#set-dir').value.trim(),
+      auto_accept: $('#set-auto').checked,
+    };
+    const newPin = $('#set-pin').value.trim();
+    if (newPin !== '') payload.pin = newPin;
     await api('/api/settings', {
       method: 'POST',
-      body: JSON.stringify({
-        name: $('#set-name').value.trim(),
-        download_dir: $('#set-dir').value.trim(),
-        auto_accept: $('#set-auto').checked,
-      }),
+      body: JSON.stringify(payload),
     });
     toast(t('settingsSaved'), 'success');
     $('#settings-dialog').close();
@@ -987,6 +1033,23 @@ async function saveSettings() {
     toast(e.message, 'error');
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function clearPinSetting() {
+  try {
+    await api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ pin: '' }),
+    });
+    toast(t('pinCleared'), 'success');
+    $('#set-pin').value = '';
+    $('#set-pin').placeholder = t('pinUnsetPlaceholder');
+    $('#btn-clear-pin').classList.add('hidden');
+    if (state.info) state.info.pin_enabled = false;
+    refresh();
+  } catch (e) {
+    toast(e.message, 'error');
   }
 }
 
@@ -1116,6 +1179,11 @@ function init() {
     }
   });
 
+  $('#send-pin').addEventListener('input', () => {
+    const peer = getSelectedOnlinePeer();
+    if (peer) state.peerPins[peer.id] = $('#send-pin').value;
+    updateSendButton();
+  });
   $('#btn-send').addEventListener('click', send);
   $('#btn-add-peer').addEventListener('click', addManualPeer);
   $('#manual-addr').addEventListener('keydown', (e) => { if (e.key === 'Enter') addManualPeer(); });
@@ -1123,10 +1191,11 @@ function init() {
   const dlg = $('#settings-dialog');
   const openSettings = () => { fillSettings(); dlg.showModal(); };
   $('#btn-settings').addEventListener('click', openSettings);
-  $('#self-chip').addEventListener('click', openSettings);
+  $('#self-trigger').addEventListener('click', openSettings);
   $('#btn-set-cancel').addEventListener('click', () => dlg.close());
   $('#btn-set-x').addEventListener('click', () => dlg.close());
   $('#btn-set-save').addEventListener('click', saveSettings);
+  $('#btn-clear-pin').addEventListener('click', clearPinSetting);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
   const copyAddr = async () => {
@@ -1135,6 +1204,13 @@ function init() {
   };
   $('#self-addr').addEventListener('click', copyAddr);
   $('#btn-copy-addr').addEventListener('click', copyAddr);
+
+  const copyFp = async () => {
+    const ok = await copyText($('#self-fp').textContent.trim());
+    toast(ok ? t('copied') : t('copyFail'), ok ? 'success' : 'error');
+  };
+  $('#self-fp').addEventListener('click', copyFp);
+  $('#btn-copy-fp').addEventListener('click', copyFp);
 
   $('#btn-clear-hist').addEventListener('click', async () => {
     try {

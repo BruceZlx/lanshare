@@ -18,13 +18,15 @@ import (
 //	保活（单播）: 对每个已知设备的 UDP 地址定期单播 announce，
 //	             使绑定在随机端口（如同机多开）的实例也能持续感知大家。
 type discoveryPacket struct {
-	Cmd   string `json:"cmd"` // discover | announce
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	OS    string `json:"os"`
-	Port  int    `json:"port"` // 对方的 TCP 服务端口
-	Ver   string `json:"ver"`
-	Peers []Peer `json:"peers,omitempty"` // gossip：应答方已知的设备
+	Cmd         string `json:"cmd"` // discover | announce
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	OS          string `json:"os"`
+	Port        int    `json:"port"` // 对方的 TCP 服务端口
+	Ver         string `json:"ver"`
+	CertFP      string `json:"fp,omitempty"`           // TLS 证书 SHA-256 指纹
+	PinRequired bool   `json:"pin_required,omitempty"` // 是否需要传输口令
+	Peers       []Peer `json:"peers,omitempty"`        // gossip：应答方已知的设备
 }
 
 func (s *Server) startUDPDiscovery(ctx context.Context) {
@@ -49,6 +51,7 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 		return discoveryPacket{
 			Cmd: "announce", ID: cfg.ID, Name: cfg.Name,
 			OS: goosArch(), Port: cfg.Port, Ver: s.version,
+			CertFP: s.identity.CertSHA256, PinRequired: cfg.Pin != "",
 		}
 	}
 	withPeers := func(p discoveryPacket) discoveryPacket {
@@ -97,7 +100,10 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 			if old, ok := s.peers.Get(p.ID); ok && old.IsOnline() {
 				continue
 			}
-			s.peers.Upsert(Peer{ID: p.ID, Name: p.Name, IP: ip.String(), Port: p.Port, OS: p.OS})
+			s.peers.Upsert(Peer{
+				ID: p.ID, Name: p.Name, IP: ip.String(), Port: p.Port, OS: p.OS,
+				CertFP: p.CertFP, PinRequired: p.PinRequired,
+			})
 		}
 	}
 
@@ -130,7 +136,10 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 				}
 			}
 			rememberUDP(pkt.ID, src)
-			s.peers.Upsert(Peer{ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS})
+			s.peers.Upsert(Peer{
+				ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS,
+				CertFP: pkt.CertFP, PinRequired: pkt.PinRequired,
+			})
 		}
 		applyPeers(pkt.ID, pkt.Peers)
 		if pkt.Cmd == "discover" || (isNew && pkt.Name != "") {
@@ -263,7 +272,10 @@ func udpProbePeers(ctx context.Context, wait time.Duration) []Peer {
 				continue
 			}
 			if pkt.Name != "" {
-				observe(Peer{ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS})
+				observe(Peer{
+					ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS,
+					CertFP: pkt.CertFP, PinRequired: pkt.PinRequired,
+				})
 			}
 			for _, p := range pkt.Peers {
 				if p.Self || p.ID == pkt.ID {

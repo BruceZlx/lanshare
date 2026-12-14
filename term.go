@@ -266,23 +266,32 @@ func (t *termUI) cmdText(args []string) error {
 }
 
 func (t *termUI) sendTextTo(peer Peer, text string) error {
+	var pin string
+	if peer.PinRequired {
+		var ok bool
+		pin, ok = t.readLine("对方开启了口令保护，请输入传输口令（回车取消）:")
+		if !ok || pin == "" {
+			return fmt.Errorf("已取消")
+		}
+	}
 	cfg := t.srv.configSnapshot()
 	payload, _ := json.Marshal(map[string]any{
 		"from": PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
 		"text": text,
 	})
-	t.printf("正在发送文本到 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
+	t.printf("正在通过 TLS 1.3 发送文本到 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
 	var resp struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
+		Token  string `json:"token"`
 	}
-	if err := t.srv.postJSON(peer.BaseURL()+"/api/text", payload, &resp, 15*time.Second); err != nil {
-		return fmt.Errorf("无法连接对方: %v", err)
+	if err := t.srv.postPeerJSON(context.Background(), peer, "/api/p2p/text", payload, pinHeaders(pin), &resp, 15*time.Second); err != nil {
+		return fmt.Errorf("发送失败: %v", err)
 	}
 	status := resp.Status
 	if status == StatusPending {
 		t.printf("已发送文本（%s），等待 %s 确认…\n", humanSize(int64(len(text))), peer.Name)
-		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, 130*time.Second)
+		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, resp.Token, 130*time.Second)
 	}
 	switch status {
 	case StatusDone, StatusAccepted:
@@ -430,6 +439,9 @@ func (t *termUI) cmdInfo() {
 	t.printf("设备名称: %s\n", cfg.Name)
 	t.printf("设备 ID:  %s\n", cfg.ID)
 	t.printf("服务端口: %d\n", cfg.Port)
+	t.printf("传输加密: TLS 1.3\n")
+	t.printf("安全指纹: %s\n", t.srv.identity.ShortFP)
+	t.printf("口令保护: %v\n", cfg.Pin != "")
 	t.printf("接收目录: %s\n", cfg.DownloadDir)
 	t.printf("自动接收: %v\n", cfg.AutoAccept)
 	if addrs := lanIPs(); len(addrs) > 0 {
@@ -453,6 +465,14 @@ func statusText(s string) string {
 // ---------- 发送 ----------
 
 func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
+	var pin string
+	if peer.PinRequired {
+		var ok bool
+		pin, ok = t.readLine("对方开启了口令保护，请输入传输口令（回车取消）:")
+		if !ok || pin == "" {
+			return fmt.Errorf("已取消")
+		}
+	}
 	offerFiles := make([]OfferFile, len(files))
 	rels := make([]string, len(files))
 	for i, f := range files {
@@ -465,18 +485,19 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 		"files": offerFiles,
 		"total": total,
 	})
-	t.printf("正在连接 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
+	t.printf("正在通过 TLS 1.3 连接 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
 	var resp struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
+		Token  string `json:"token"`
 	}
-	if err := t.srv.postJSON(peer.BaseURL()+"/api/offer", payload, &resp, 15*time.Second); err != nil {
-		return fmt.Errorf("无法连接对方: %v", err)
+	if err := t.srv.postPeerJSON(context.Background(), peer, "/api/p2p/offer", payload, pinHeaders(pin), &resp, 15*time.Second); err != nil {
+		return fmt.Errorf("连接失败: %v", err)
 	}
 	status := resp.Status
 	if status == StatusPending {
 		t.printf("已发送请求（%s，%s），等待 %s 确认…\n", fileSummary(offerFiles), humanSize(total), peer.Name)
-		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, 130*time.Second)
+		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, resp.Token, 130*time.Second)
 	}
 	switch status {
 	case StatusAccepted:
@@ -487,10 +508,10 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 	default:
 		return fmt.Errorf("对方状态异常: %s", status)
 	}
-	return t.uploadTo(peer, resp.ID, files, rels, total)
+	return t.uploadTo(peer, resp.ID, resp.Token, files, rels, total)
 }
 
-func (t *termUI) uploadTo(peer Peer, offerID string, files []sendFile, rels []string, total int64) error {
+func (t *termUI) uploadTo(peer Peer, offerID, offerToken string, files []sendFile, rels []string, total int64) error {
 	pr, pw := io.Pipe()
 	var sent int64
 	lastT, lastB := time.Now(), int64(0)
@@ -530,12 +551,14 @@ func (t *termUI) uploadTo(peer Peer, offerID string, files []sendFile, rels []st
 		err = mw.Close()
 	}()
 
-	req, err := http.NewRequest(http.MethodPost, peer.BaseURL()+"/api/receive?offer="+url.QueryEscape(offerID), pr)
+	reqCtx := withExpectedFP(context.Background(), peer.CertFP)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, peer.BaseURL()+"/api/p2p/receive?offer="+url.QueryEscape(offerID), pr)
 	if err != nil {
 		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set(headerOfferToken, offerToken)
 	resp, err := t.srv.client.Do(req)
 	t.printf("\n")
 	if err != nil {
@@ -543,12 +566,12 @@ func (t *termUI) uploadTo(peer Peer, offerID string, files []sendFile, rels []st
 		return fmt.Errorf("传输失败: %v", err)
 	}
 	defer resp.Body.Close()
+	if _, err := verifyResponsePeerFP(resp, peer.CertFP); err != nil {
+		t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusFailed})
+		return err
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		msg := strings.TrimSpace(string(body))
-		if msg == "" {
-			msg = resp.Status
-		}
+		msg := extractErrorMessage(resp.Body, resp.Status)
 		t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusFailed})
 		return fmt.Errorf("对方接收失败: %s", msg)
 	}

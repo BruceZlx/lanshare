@@ -77,14 +77,15 @@ func collectSendFiles(paths []string) ([]sendFile, int64, error) {
 	return list, total, nil
 }
 
-// cliSend 提供 `lanshare send -to <名称|IP[:端口]> [-text 文本 | 文件...]` 的命令行发送能力。
+// cliSend 提供 `lanshare send -to <名称|IP[:端口]> [-pin 口令] [-text 文本 | 文件...]` 的命令行加密发送能力。
 func cliSend(args []string) error {
 	fl := flag.NewFlagSet("send", flag.ExitOnError)
 	to := fl.String("to", "", "目标设备：设备名称 或 IP[:端口]（端口默认 8612）")
 	text := fl.String("text", "", "直接发送纯文本内容")
+	pin := fl.String("pin", "", "对方开启口令保护时的传输口令")
 	wait := fl.Int("wait", 90, "等待对方确认的最长秒数")
 	fl.Usage = func() {
-		fmt.Fprintf(fl.Output(), "用法: lanshare send -to <名称|IP[:端口]> [-text 文本 | 文件/文件夹...]\n\n参数:\n")
+		fmt.Fprintf(fl.Output(), "用法: lanshare send -to <名称|IP[:端口]> [-pin 口令] [-text 文本 | 文件/文件夹...]\n\n参数:\n")
 		fl.PrintDefaults()
 	}
 	if err := fl.Parse(args); err != nil {
@@ -96,15 +97,15 @@ func cliSend(args []string) error {
 		return errors.New("缺少 -to 或 -text / 文件参数")
 	}
 
+	targetPeer, err := resolveTarget(*to, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	base := targetPeer.BaseURL()
+	fmt.Printf("目标设备: %s (%s, TLS 1.3)\n", targetPeer.Name, base)
+	client := newP2PHTTPClient(nil)
+
 	if *text != "" {
-		base, peerName, err := resolveTarget(*to, 30*time.Second)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("目标设备: %s (%s)\n", peerName, base)
-		client := &http.Client{Transport: &http.Transport{
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		}}
 		payload, _ := json.Marshal(map[string]any{
 			"from": PeerSummary{ID: "cli-" + randomID(), Name: defaultName(), OS: runtime.GOOS + "/" + runtime.GOARCH},
 			"text": *text,
@@ -112,17 +113,21 @@ func cliSend(args []string) error {
 		var resp struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
+			Token  string `json:"token"`
 		}
-		if err := doJSON(client, "POST", base+"/api/text", payload, &resp); err != nil {
-			return fmt.Errorf("对方无响应: %v", err)
+		if err := doSecureJSON(client, targetPeer.CertFP, "POST", base+"/api/p2p/text", payload, pinHeaders(*pin), &resp); err != nil {
+			return fmt.Errorf("发送失败: %v", err)
 		}
 		if resp.Status == StatusPending {
 			fmt.Printf("已发送文本（%s），等待对方确认…\n", humanSize(int64(len(*text))))
 			deadline := time.Now().Add(time.Duration(*wait) * time.Second)
+			tokHdr := map[string]string{headerOfferToken: resp.Token}
 			for resp.Status == StatusPending && time.Now().Before(deadline) {
 				time.Sleep(time.Second)
-				var off Offer
-				if err := doJSON(client, "GET", base+"/api/offer/"+url.PathEscape(resp.ID), nil, &off); err == nil && off.Status != "" {
+				var off struct {
+					Status string `json:"status"`
+				}
+				if err := doSecureJSON(client, targetPeer.CertFP, "GET", base+"/api/p2p/offer/"+url.PathEscape(resp.ID), nil, tokHdr, &off); err == nil && off.Status != "" {
 					resp.Status = off.Status
 				}
 			}
@@ -145,16 +150,6 @@ func cliSend(args []string) error {
 		return err
 	}
 
-	base, peerName, err := resolveTarget(*to, 30*time.Second)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("目标设备: %s (%s)\n", peerName, base)
-
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-	}}
-
 	offerFiles := make([]OfferFile, len(list))
 	for i, f := range list {
 		offerFiles[i] = OfferFile{Name: filepath.ToSlash(f.rel), Size: f.size}
@@ -167,17 +162,21 @@ func cliSend(args []string) error {
 	var resp struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
+		Token  string `json:"token"`
 	}
-	if err := doJSON(client, "POST", base+"/api/offer", payload, &resp); err != nil {
-		return fmt.Errorf("对方无响应: %v", err)
+	if err := doSecureJSON(client, targetPeer.CertFP, "POST", base+"/api/p2p/offer", payload, pinHeaders(*pin), &resp); err != nil {
+		return fmt.Errorf("请求失败: %v", err)
 	}
 	if resp.Status == StatusPending {
 		fmt.Printf("已发送请求（%s，共 %s），等待对方在 LanShare 页面上确认…\n", fileSummary(offerFiles), humanSize(total))
 		deadline := time.Now().Add(time.Duration(*wait) * time.Second)
+		tokHdr := map[string]string{headerOfferToken: resp.Token}
 		for resp.Status == StatusPending && time.Now().Before(deadline) {
 			time.Sleep(time.Second)
-			var off Offer
-			if err := doJSON(client, "GET", base+"/api/offer/"+resp.ID, nil, &off); err == nil && off.Status != "" {
+			var off struct {
+				Status string `json:"status"`
+			}
+			if err := doSecureJSON(client, targetPeer.CertFP, "GET", base+"/api/p2p/offer/"+url.PathEscape(resp.ID), nil, tokHdr, &off); err == nil && off.Status != "" {
 				resp.Status = off.Status
 			}
 		}
@@ -193,7 +192,7 @@ func cliSend(args []string) error {
 		return fmt.Errorf("对方状态异常: %s", resp.Status)
 	}
 
-	fmt.Printf("对方已接受，开始发送 %d 个文件（%s）…\n", len(list), humanSize(total))
+	fmt.Printf("对方已接受，开始加密发送 %d 个文件（%s）…\n", len(list), humanSize(total))
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
@@ -226,20 +225,24 @@ func cliSend(args []string) error {
 		}
 	}()
 
-	req, err := http.NewRequest(http.MethodPost, base+"/api/receive?offer="+url.QueryEscape(resp.ID), pr)
+	reqCtx := withExpectedFP(context.Background(), targetPeer.CertFP)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/api/p2p/receive?offer="+url.QueryEscape(resp.ID), pr)
 	if err != nil {
 		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set(headerOfferToken, resp.Token)
 	httpResp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("传输失败: %v", err)
 	}
 	defer httpResp.Body.Close()
+	if _, err := verifyResponsePeerFP(httpResp, targetPeer.CertFP); err != nil {
+		return err
+	}
 	if httpResp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4<<10))
-		return fmt.Errorf("对方接收失败: %s", strings.TrimSpace(string(body)))
+		return fmt.Errorf("对方接收失败: %s", extractErrorMessage(httpResp.Body, httpResp.Status))
 	}
 	var done struct {
 		Files []string `json:"files"`
@@ -252,32 +255,33 @@ func cliSend(args []string) error {
 	return nil
 }
 
-func doJSON(client *http.Client, method, url string, payload []byte, out any) error {
+func doSecureJSON(client *http.Client, expectedFP, method, rawURL string, payload []byte, headers map[string]string, out any) error {
 	var body io.Reader
 	if payload != nil {
 		body = strings.NewReader(string(payload))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(withExpectedFP(context.Background(), expectedFP), 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return err
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if _, err := verifyResponsePeerFP(resp, expectedFP); err != nil {
+		return err
+	}
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		msg := strings.TrimSpace(string(b))
-		if msg != "" {
-			return errors.New(msg)
-		}
-		return fmt.Errorf("HTTP %s", resp.Status)
+		return errors.New(extractErrorMessage(resp.Body, "HTTP "+resp.Status))
 	}
 	if out == nil {
 		return nil
@@ -285,14 +289,18 @@ func doJSON(client *http.Client, method, url string, payload []byte, out any) er
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }
 
-// resolveTarget 把 "设备名" 或 "IP[:端口]" 解析成 http://ip:port。
-func resolveTarget(target string, browseTimeout time.Duration) (string, string, error) {
+// resolveTarget 把 "设备名" 或 "IP[:端口]" 解析为目标 Peer（含证书指纹）。
+func resolveTarget(target string, browseTimeout time.Duration) (Peer, error) {
 	target = strings.TrimSpace(target)
-	if host, port, err := net.SplitHostPort(target); err == nil && net.ParseIP(host) != nil {
-		return "http://" + net.JoinHostPort(host, port), host, nil
+	if host, portStr, err := net.SplitHostPort(target); err == nil && net.ParseIP(host) != nil {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			return Peer{}, fmt.Errorf("端口无效: %s", portStr)
+		}
+		return Peer{Name: host, IP: host, Port: port}, nil
 	}
 	if net.ParseIP(target) != nil {
-		return "http://" + net.JoinHostPort(target, strconv.Itoa(defaultPort)), target, nil
+		return Peer{Name: target, IP: target, Port: defaultPort}, nil
 	}
 
 	// 优先 UDP 广播探测（快，且不依赖 mDNS）
@@ -303,25 +311,25 @@ func resolveTarget(target string, browseTimeout time.Duration) (string, string, 
 	probeCancel()
 	for _, p := range peers {
 		if strings.ToLower(p.Name) == lower || p.ID == target {
-			return p.BaseURL(), p.Name, nil
+			return p, nil
 		}
 	}
 
 	// 回退：mDNS 浏览
 	resolver, err := zeroconf.NewResolver(nil)
 	if err != nil {
-		return "", "", err
+		return Peer{}, err
 	}
 	entries := make(chan *zeroconf.ServiceEntry, 32)
 	ctx, cancel := context.WithTimeout(context.Background(), browseTimeout)
 	defer cancel()
 	if err := resolver.Browse(ctx, mdnsService, mdnsDomain, entries); err != nil {
-		return "", "", err
+		return Peer{}, err
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return "", "", fmt.Errorf("在局域网内没有找到名为「%s」的设备（也可以直接用 IP:端口）", target)
+			return Peer{}, fmt.Errorf("在局域网内没有找到名为「%s」的设备（也可以直接用 IP:端口）", target)
 		case e := <-entries:
 			if e == nil {
 				continue
@@ -348,7 +356,14 @@ func resolveTarget(target string, browseTimeout time.Duration) (string, string, 
 			if display == "" {
 				display = e.Instance
 			}
-			return "http://" + net.JoinHostPort(ip, strconv.Itoa(e.Port)), display, nil
+			return Peer{
+				ID:          tv["id"],
+				Name:        display,
+				IP:          ip,
+				Port:        e.Port,
+				CertFP:      strings.ToLower(strings.TrimSpace(tv["fp"])),
+				PinRequired: tv["pin"] == "1",
+			}, nil
 		}
 	}
 }

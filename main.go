@@ -87,7 +87,12 @@ func main() {
 		log.Printf("warn: 创建接收目录失败: %v", err)
 	}
 
-	srv := newServer(cfg, version)
+	cfgDir, _ := configDir()
+	identity, err := loadOrCreateIdentity(cfgDir)
+	if err != nil {
+		log.Fatalf("初始化 TLS 身份证书失败: %v", err)
+	}
+	srv := newServer(cfg, version, identity)
 
 	ln, realPort, err := listenOn(cfg.Port)
 	if err != nil {
@@ -99,6 +104,7 @@ func main() {
 	cfg.Port = realPort
 	_ = cfg.Save()
 	srv.peers.UpdateSelf(cfg.Name, realPort)
+	srv.peers.UpdateSelfSecurity(identity.CertSHA256, cfg.Pin != "")
 
 	if err := srv.startAnnounce(); err != nil {
 		log.Printf("warn: mDNS 广播失败（仍可通过 IP 手动添加设备）: %v", err)
@@ -111,28 +117,43 @@ func main() {
 
 	url := fmt.Sprintf("http://127.0.0.1:%d", realPort)
 	log.Printf("LanShare %s 已启动，设备名称「%s」", version, cfg.Name)
+	log.Printf("传输加密: TLS 1.3（安全指纹 %s）", identity.ShortFP)
 	if mode == "term" {
 		log.Printf("接收目录: %s", cfg.DownloadDir)
 	} else {
-		log.Printf("请在浏览器打开: %s", localURLs(cfg))
+		log.Printf("本机管理界面（仅限本机访问）: %s", url)
+		log.Printf("其他设备手动连接地址: %s", localURLs(cfg))
 		log.Printf("接收目录: %s", cfg.DownloadDir)
 	}
 
-	httpSrv := &http.Server{
-		Handler:           srv.handler(),
+	localLn, tlsLn, stopDemux := newProtocolDemux(ln, identity.serverTLSConfig())
+	localSrv := &http.Server{
+		Handler:           srv.localHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	p2pSrv := &http.Server{
+		Handler:           srv.p2pHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	go func() {
-		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTP 服务异常: %v", err)
+		if err := localSrv.Serve(localLn); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Fatalf("本机管理 HTTP 服务异常: %v", err)
+		}
+	}()
+	go func() {
+		if err := p2pSrv.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Fatalf("P2P TLS 服务异常: %v", err)
 		}
 	}()
 
 	shutdown := func() {
 		ctx2, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(ctx2)
+		_ = localSrv.Shutdown(ctx2)
+		_ = p2pSrv.Shutdown(ctx2)
+		stopDemux()
 		stopCtx()
 		srv.stop()
 	}
@@ -237,11 +258,11 @@ func lanIPs() []string {
 func localURLs(cfg *Config) string {
 	ips := lanIPs()
 	if len(ips) == 0 {
-		return fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
+		return fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 	}
 	parts := make([]string, 0, len(ips))
 	for _, ip := range ips {
-		parts = append(parts, "http://"+net.JoinHostPort(ip, strconv.Itoa(cfg.Port)))
+		parts = append(parts, net.JoinHostPort(ip, strconv.Itoa(cfg.Port)))
 	}
 	return strings.Join(parts, " 或 ")
 }
