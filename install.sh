@@ -4,9 +4,10 @@
 #
 # 做了什么:
 #   1. 自动识别系统与 CPU 架构，从 GitHub Release 下载最新版
-#   2. 安装到 ~/.local/bin（无需 sudo）
-#   3. 自动配置 shell 的 PATH（.zshrc / .bashrc / .profile）
-#   4. macOS 上自动移除 quarantine，避免 Gatekeeper 拦截
+#   2. 校验 SHA-256 哈希（checksums.txt）确保安装包完整未被篡改
+#   3. 安装到 ~/.local/bin（无需 sudo），自动建立 lanshare-term / lanshare-web 命令
+#   4. 自动配置 shell 的 PATH（.zshrc / .bashrc / .profile）
+#   5. macOS 上自动移除 quarantine，避免 Gatekeeper 拦截
 set -euo pipefail
 
 REPO="BruceZlx/lanshare"
@@ -42,26 +43,56 @@ case "$VER" in
 esac
 
 ASSET="lanshare-$VER-$PLATFORM.tar.gz"
-URL="https://github.com/$REPO/releases/download/$VER/$ASSET"
+BASE_URL="https://github.com/$REPO/releases/download/$VER"
+URL="$BASE_URL/$ASSET"
 say "下载 $URL"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 curl -fSL --progress-bar "$URL" -o "$TMP/$ASSET"
+
+# ---------- SHA-256 完整性校验 ----------
+if curl -fsSL "$BASE_URL/checksums.txt" -o "$TMP/checksums.txt" 2>/dev/null; then
+  EXPECTED="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) { print $1; exit }' "$TMP/checksums.txt")"
+  if [ -n "$EXPECTED" ]; then
+    ACTUAL=""
+    if command -v sha256sum >/dev/null 2>&1; then
+      ACTUAL="$(sha256sum "$TMP/$ASSET" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+      ACTUAL="$(shasum -a 256 "$TMP/$ASSET" | awk '{print $1}')"
+    fi
+    if [ -n "$ACTUAL" ]; then
+      if [ "$ACTUAL" != "$EXPECTED" ]; then
+        die "SHA-256 校验失败（期望 $EXPECTED，实际 $ACTUAL）"
+      fi
+      say "SHA-256 校验通过"
+    fi
+  fi
+fi
+
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 [ -f "$TMP/lanshare" ] || die "压缩包里没有找到 lanshare 可执行文件"
 
 # ---------- 安装 ----------
 BIN_DIR="${LANSHARE_BIN_DIR:-$HOME/.local/bin}"
 mkdir -p "$BIN_DIR"
-for bin in lanshare lanshare-term lanshare-web; do
-  if [ -f "$TMP/$bin" ]; then
+mv -f "$TMP/lanshare" "$BIN_DIR/lanshare"
+chmod +x "$BIN_DIR/lanshare"
+if [ "$OS" = darwin ]; then
+  xattr -d com.apple.quarantine "$BIN_DIR/lanshare" 2>/dev/null || true
+fi
+
+for bin in lanshare-term lanshare-web; do
+  if [ -L "$TMP/$bin" ]; then
+    ln -sf lanshare "$BIN_DIR/$bin"
+  elif [ -f "$TMP/$bin" ]; then
     mv -f "$TMP/$bin" "$BIN_DIR/$bin"
     chmod +x "$BIN_DIR/$bin"
-    # macOS: 移除下载隔离属性，避免 Gatekeeper 拦截
     if [ "$OS" = darwin ]; then
       xattr -d com.apple.quarantine "$BIN_DIR/$bin" 2>/dev/null || true
     fi
+  else
+    ln -sf lanshare "$BIN_DIR/$bin"
   fi
 done
 

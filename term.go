@@ -3,17 +3,15 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
-	"net/http"
-	"net/url"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,6 +40,9 @@ type termUI struct {
 	srv *Server
 	in  *bufio.Scanner
 	mu  sync.Mutex // 序列化输出，避免进度条与提示交叉
+
+	inPrompt    atomic.Bool // 当前是否停留在 lanshare> 输入提示符
+	sendingFlag atomic.Bool // 当前是否正在发送进度条（防止与接收进度条抢同一行）
 
 	stateMu sync.Mutex
 	noticed map[string]bool // 已提示过的待收请求
@@ -74,12 +75,31 @@ func (t *termUI) printf(format string, a ...any) {
 	fmt.Printf(format, a...)
 }
 
+// notifyAsync 在后台协程输出异步提示；若主线程停留在命令提示符，则自动重绘提示符。
+func (t *termUI) notifyAsync(format string, a ...any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fmt.Printf(format, a...)
+	if t.inPrompt.Load() {
+		fmt.Print("lanshare> ")
+	}
+}
+
 // readLine 是唯一的 stdin 读取入口。
 func (t *termUI) readLine(prompt string) (string, bool) {
+	isMain := prompt == "lanshare>"
 	t.mu.Lock()
 	fmt.Printf("%s ", prompt)
+	if isMain {
+		t.inPrompt.Store(true)
+	}
 	t.mu.Unlock()
-	if !t.in.Scan() {
+
+	ok := t.in.Scan()
+	if isMain {
+		t.inPrompt.Store(false)
+	}
+	if !ok {
 		return "", false
 	}
 	return strings.TrimSpace(t.in.Text()), true
@@ -107,12 +127,14 @@ func (t *termUI) run() {
 			err = t.cmdText(args)
 		case "add":
 			err = t.cmdAdd(args)
+		case "trust":
+			err = t.cmdTrust(args)
 		case "y", "yes":
-			t.cmdDecide(true, false)
+			t.cmdDecide(true, false, "")
 		case "c", "copy":
 			t.cmdCopy()
 		case "n", "no":
-			t.cmdDecide(false, false)
+			t.cmdDecide(false, false, "")
 		case "hist", "h":
 			t.cmdHist()
 		case "info", "i":
@@ -136,6 +158,7 @@ func (t *termUI) help() {
   send / s      发送文件（交互向导，或 send <序号|名称|IP> <路径...>）
   text / t      发送文本（交互向导，或 text <序号|名称|IP> <文本内容>）
   add <ip:端口> 手动连接设备（搜索不到时使用）
+  trust <设备>  核对后信任指纹发生变更的设备
   y / n         接收 / 拒绝待收请求
   c / copy      接收并复制待收文本，或复制最近收到的文本到剪贴板
   hist          传输历史
@@ -162,7 +185,21 @@ func (t *termUI) cmdList() {
 	}
 	t.printf("附近设备:\n")
 	for i, p := range peers {
-		t.printf("  %d. %s  %s:%d  (%s)\n", i+1, p.Name, p.IP, p.Port, p.OS)
+		var tags []string
+		if p.PinRequired {
+			tags = append(tags, "需口令")
+		}
+		if p.ShortFP != "" {
+			tags = append(tags, p.ShortFP)
+		}
+		if p.CertFPChanged {
+			tags = append(tags, "⚠指纹变更->"+p.PendingShortFP)
+		}
+		extra := ""
+		if len(tags) > 0 {
+			extra = " [" + strings.Join(tags, " · ") + "]"
+		}
+		t.printf("  %d. %s  %s  (%s)%s\n", i+1, p.Name, net.JoinHostPort(p.IP, strconv.Itoa(p.Port)), p.OS, extra)
 	}
 }
 
@@ -173,8 +210,9 @@ func (t *termUI) matchPeer(input string, peers []Peer) (Peer, error) {
 	}
 	lower := strings.ToLower(input)
 	host, _, err := splitHostPort(input)
+	trimmed := strings.Trim(input, "[]")
 	for _, p := range peers {
-		if strings.ToLower(p.Name) == lower || p.ID == input || p.IP == input || (err == nil && host == p.IP) {
+		if strings.ToLower(p.Name) == lower || p.ID == input || p.IP == trimmed || (err == nil && host == p.IP) {
 			return p, nil
 		}
 	}
@@ -182,10 +220,24 @@ func (t *termUI) matchPeer(input string, peers []Peer) (Peer, error) {
 }
 
 func splitHostPort(s string) (string, string, error) {
-	if i := strings.LastIndexByte(s, ':'); i > 0 {
-		return s[:i], s[i+1:], nil
+	return net.SplitHostPort(s)
+}
+
+func (t *termUI) cmdTrust(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("用法: trust <序号|名称|IP>")
 	}
-	return "", "", fmt.Errorf("no port")
+	peers := t.onlinePeers()
+	p, err := t.matchPeer(args[0], peers)
+	if err != nil {
+		return err
+	}
+	updated, ok := t.srv.peers.TrustPending(p.ID)
+	if !ok {
+		return fmt.Errorf("无法更新设备 %s 的信任指纹", p.Name)
+	}
+	t.printf("✓ 已信任 %s 的新证书指纹：%s\n", updated.Name, updated.ShortFP)
+	return nil
 }
 
 func (t *termUI) cmdSend(args []string) error {
@@ -204,7 +256,7 @@ func (t *termUI) cmdSend(args []string) error {
 	} else { // 交互向导
 		t.printf("选择目标设备:\n")
 		for i, p := range peers {
-			t.printf("  %d. %s  %s:%d\n", i+1, p.Name, p.IP, p.Port)
+			t.printf("  %d. %s  %s\n", i+1, p.Name, net.JoinHostPort(p.IP, strconv.Itoa(p.Port)))
 		}
 		sel, ok := t.readLine("设备序号（回车取消）:")
 		if !ok || sel == "" {
@@ -245,7 +297,7 @@ func (t *termUI) cmdText(args []string) error {
 	} else {
 		t.printf("选择目标设备:\n")
 		for i, p := range peers {
-			t.printf("  %d. %s  %s:%d\n", i+1, p.Name, p.IP, p.Port)
+			t.printf("  %d. %s  %s\n", i+1, p.Name, net.JoinHostPort(p.IP, strconv.Itoa(p.Port)))
 		}
 		sel, ok := t.readLine("设备序号（回车取消）:")
 		if !ok || sel == "" {
@@ -266,6 +318,9 @@ func (t *termUI) cmdText(args []string) error {
 }
 
 func (t *termUI) sendTextTo(peer Peer, text string) error {
+	if peer.CertFPChanged {
+		return fmt.Errorf("设备 %s 证书指纹发生变更（新指纹 %s），请核对后执行 trust %s", peer.Name, peer.PendingShortFP, peer.Name)
+	}
 	var pin string
 	if peer.PinRequired {
 		var ok bool
@@ -275,32 +330,30 @@ func (t *termUI) sendTextTo(peer Peer, text string) error {
 		}
 	}
 	cfg := t.srv.configSnapshot()
-	payload, _ := json.Marshal(map[string]any{
-		"from": PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
-		"text": text,
-	})
-	t.printf("正在通过 TLS 1.3 发送文本到 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
-	var resp struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Token  string `json:"token"`
-	}
-	if err := t.srv.postPeerJSON(context.Background(), peer, "/api/p2p/text", payload, pinHeaders(pin), &resp, 15*time.Second); err != nil {
+	from := PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()}
+	t.printf("正在通过 TLS 1.3 发送文本到 %s（%s）…\n", peer.Name, net.JoinHostPort(peer.IP, strconv.Itoa(peer.Port)))
+	resp, err := t.srv.p2p.SendText(context.Background(), peer, from, text, pin)
+	if err != nil {
 		return fmt.Errorf("发送失败: %v", err)
 	}
 	status := resp.Status
 	if status == StatusPending {
 		t.printf("已发送文本（%s），等待 %s 确认…\n", humanSize(int64(len(text))), peer.Name)
-		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, resp.Token, 130*time.Second)
+		status = t.srv.p2p.WaitDecision(context.Background(), t.srv.done, peer, resp.ID, resp.Token, 130*time.Second)
 	}
 	switch status {
 	case StatusDone, StatusAccepted:
+		if peer.CertFP != "" {
+			t.srv.peers.MarkTrusted(peer.ID, peer.CertFP, peer.Name)
+		}
 		t.srv.hist.Add(HistoryEntry{Kind: KindText, Dir: "out", Peer: peer.Name, Text: text, Total: int64(len(text)), Status: StatusDone})
 		t.printf("✓ 文本已发送 → %s\n", peer.Name)
 		return nil
 	case StatusRejected:
 		t.srv.hist.Add(HistoryEntry{Kind: KindText, Dir: "out", Peer: peer.Name, Text: text, Total: int64(len(text)), Status: StatusRejected})
 		return fmt.Errorf("对方拒绝了该文本")
+	case StatusCancelled:
+		return fmt.Errorf("已取消发送")
 	case StatusExpired, "":
 		return fmt.Errorf("对方长时间未确认，已超时")
 	default:
@@ -309,10 +362,10 @@ func (t *termUI) sendTextTo(peer Peer, text string) error {
 }
 
 func (t *termUI) cmdCopy() {
-	// 优先处理待确认的文本请求（接收并复制）
+	// 优先处理待确认的文本请求（严格限定 KindText，避免误接受文件请求）
 	for _, o := range t.srv.offers.List() {
 		if o.Dir == "in" && o.Kind == KindText && o.Status == StatusPending {
-			t.cmdDecide(true, true)
+			t.cmdDecide(true, true, KindText)
 			return
 		}
 	}
@@ -353,14 +406,21 @@ func (t *termUI) cmdAdd(args []string) error {
 	}
 	p.Manual = true
 	t.srv.peers.Upsert(p)
-	t.printf("✓ 已连接 %s（%s:%d）\n", p.Name, p.IP, p.Port)
+	if latest, ok := t.srv.peers.Get(p.ID); ok && !latest.CertFPChanged {
+		t.srv.peers.MarkTrusted(latest.ID, latest.CertFP, latest.Name)
+	}
+	t.printf("✓ 已连接 %s（%s，指纹 %s）\n", p.Name, net.JoinHostPort(p.IP, strconv.Itoa(p.Port)), p.ShortFP)
 	return nil
 }
 
-func (t *termUI) cmdDecide(accept bool, copyAfter bool) {
+// cmdDecide 处理最早一条待确认请求；若 filterKind 非空（如 KindText），仅匹配对应类型。
+func (t *termUI) cmdDecide(accept bool, copyAfter bool, filterKind string) {
 	var target *Offer
 	for _, o := range t.srv.offers.List() {
 		if o.Dir != "in" || o.Status != StatusPending {
+			continue
+		}
+		if filterKind != "" && o.Kind != filterKind {
 			continue
 		}
 		c := o
@@ -457,6 +517,8 @@ func statusText(s string) string {
 		return "✗ 失败"
 	case StatusRejected:
 		return "已拒绝"
+	case StatusCancelled:
+		return "已取消"
 	default:
 		return s
 	}
@@ -465,6 +527,9 @@ func statusText(s string) string {
 // ---------- 发送 ----------
 
 func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
+	if peer.CertFPChanged {
+		return fmt.Errorf("设备 %s 证书指纹发生变更（新指纹 %s），请核对后执行 trust %s", peer.Name, peer.PendingShortFP, peer.Name)
+	}
 	var pin string
 	if peer.PinRequired {
 		var ok bool
@@ -480,29 +545,23 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 		rels[i] = f.rel
 	}
 	cfg := t.srv.configSnapshot()
-	payload, _ := json.Marshal(map[string]any{
-		"from":  PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()},
-		"files": offerFiles,
-		"total": total,
-	})
-	t.printf("正在通过 TLS 1.3 连接 %s（%s:%d）…\n", peer.Name, peer.IP, peer.Port)
-	var resp struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Token  string `json:"token"`
-	}
-	if err := t.srv.postPeerJSON(context.Background(), peer, "/api/p2p/offer", payload, pinHeaders(pin), &resp, 15*time.Second); err != nil {
+	from := PeerSummary{ID: cfg.ID, Name: cfg.Name, OS: goosArch()}
+	t.printf("正在通过 TLS 1.3 连接 %s（%s）…\n", peer.Name, net.JoinHostPort(peer.IP, strconv.Itoa(peer.Port)))
+	resp, err := t.srv.p2p.SendOffer(context.Background(), peer, from, offerFiles, total, pin)
+	if err != nil {
 		return fmt.Errorf("连接失败: %v", err)
 	}
 	status := resp.Status
 	if status == StatusPending {
 		t.printf("已发送请求（%s，%s），等待 %s 确认…\n", fileSummary(offerFiles), humanSize(total), peer.Name)
-		status = t.srv.waitOfferDecision(context.Background(), peer, resp.ID, resp.Token, 130*time.Second)
+		status = t.srv.p2p.WaitDecision(context.Background(), t.srv.done, peer, resp.ID, resp.Token, 130*time.Second)
 	}
 	switch status {
 	case StatusAccepted:
 	case StatusRejected:
 		return fmt.Errorf("对方拒绝了本次传输")
+	case StatusCancelled:
+		return fmt.Errorf("已取消发送")
 	case StatusExpired, "":
 		return fmt.Errorf("对方长时间未确认，已超时")
 	default:
@@ -512,68 +571,31 @@ func (t *termUI) sendTo(peer Peer, files []sendFile, total int64) error {
 }
 
 func (t *termUI) uploadTo(peer Peer, offerID, offerToken string, files []sendFile, rels []string, total int64) error {
-	pr, pw := io.Pipe()
-	var sent int64
+	t.sendingFlag.Store(true)
+	defer t.sendingFlag.Store(false)
+
 	lastT, lastB := time.Now(), int64(0)
-	speed := int64(0)
-	cw := &countWriter{w: pw, fn: func(n int64) {
-		sent = n
+	var speed int64
+	_, err := t.srv.p2p.UploadFiles(context.Background(), peer, offerID, offerToken, files, func(sent int64) {
 		now := time.Now()
-		if d := now.Sub(lastT).Seconds(); d >= 0.35 {
-			if inst := int64(float64(n-lastB) / d); inst > 0 {
+		if d := now.Sub(lastT).Seconds(); d >= 0.3 {
+			if inst := int64(float64(sent-lastB) / d); inst > 0 {
 				speed = inst
 			}
-			lastT, lastB = now, n
+			lastT, lastB = now, sent
 			t.progress("发送", sent, total, speed)
 		}
-	}}
-	mw := multipart.NewWriter(cw)
-	go func() {
-		var err error
-		defer func() { pw.CloseWithError(err) }()
-		for _, f := range files {
-			var fw io.Writer
-			fw, err = mw.CreateFormFile("files", filepath.ToSlash(f.rel))
-			if err != nil {
-				return
-			}
-			var src *os.File
-			src, err = os.Open(f.path)
-			if err != nil {
-				return
-			}
-			_, err = io.Copy(fw, src)
-			src.Close()
-			if err != nil {
-				return
-			}
-		}
-		err = mw.Close()
-	}()
-
-	reqCtx := withExpectedFP(context.Background(), peer.CertFP)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, peer.BaseURL()+"/api/p2p/receive?offer="+url.QueryEscape(offerID), pr)
-	if err != nil {
-		_ = pr.Close()
-		return err
+	})
+	if err == nil {
+		t.progress("发送", total, total, speed)
 	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set(headerOfferToken, offerToken)
-	resp, err := t.srv.client.Do(req)
 	t.printf("\n")
 	if err != nil {
 		t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusFailed})
 		return fmt.Errorf("传输失败: %v", err)
 	}
-	defer resp.Body.Close()
-	if _, err := verifyResponsePeerFP(resp, peer.CertFP); err != nil {
-		t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusFailed})
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		msg := extractErrorMessage(resp.Body, resp.Status)
-		t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusFailed})
-		return fmt.Errorf("对方接收失败: %s", msg)
+	if peer.CertFP != "" {
+		t.srv.peers.MarkTrusted(peer.ID, peer.CertFP, peer.Name)
 	}
 	t.srv.hist.Add(HistoryEntry{Dir: "out", Peer: peer.Name, Files: rels, Total: total, Status: StatusDone})
 	summary := fileSummary(func() []OfferFile {
@@ -617,11 +639,11 @@ func (t *termUI) watchIncoming() {
 		for _, o := range t.srv.offers.List() {
 			switch {
 			case o.Dir == "in" && o.Kind == KindText && o.Status == StatusPending && t.markNoticed(o.ID):
-				t.printf("\n💬 收到来自「%s」的文本（%s）：%s\n   输入 y 接收 / c 接收并复制 / n 拒绝\n\n", o.Peer.Name, humanSize(o.Total), textPreview(o.Text, 80))
+				t.notifyAsync("\n💬 收到来自「%s」的文本（%s）：%s\n   输入 y 接收 / c 接收并复制 / n 拒绝\n\n", o.Peer.Name, humanSize(o.Total), textPreview(o.Text, 80))
 			case o.Dir == "in" && o.Kind == KindText && o.Status == StatusDone && t.markNoticed(o.ID):
-				t.printf("\n💬 已自动接收来自「%s」的文本:\n%s\n   （输入 copy 可复制到剪贴板）\n\n", o.Peer.Name, o.Text)
+				t.notifyAsync("\n💬 已自动接收来自「%s」的文本:\n%s\n   （输入 copy 可复制到剪贴板）\n\n", o.Peer.Name, o.Text)
 			case o.Dir == "in" && o.Status == StatusPending && t.markNoticed(o.ID):
-				t.printf("\n📥 收到来自「%s」的传输请求：%s（%s）\n   输入 y 接收 / n 拒绝\n\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total))
+				t.notifyAsync("\n📥 收到来自「%s」的传输请求：%s（%s）\n   输入 y 接收 / n 拒绝\n\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total))
 			case o.Dir == "in" && o.Kind != KindText && (o.Status == StatusAccepted || o.Status == StatusReceiving) && t.markTracked(o.ID):
 				go t.trackReceive(o.ID)
 			}
@@ -638,7 +660,7 @@ func (t *termUI) trackReceive(id string) {
 		if !ok {
 			return
 		}
-		if o.Status == StatusReceiving {
+		if o.Status == StatusReceiving && !t.sendingFlag.Load() {
 			now := time.Now()
 			var speed int64
 			if d := now.Sub(lastT).Seconds(); d >= 0.4 {
@@ -651,12 +673,12 @@ func (t *termUI) trackReceive(id string) {
 		}
 		switch o.Status {
 		case StatusDone:
-			t.printf("\n✓ 已接收「%s」发来的 %s（%s），保存在 %s\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total), t.srv.configSnapshot().DownloadDir)
+			t.notifyAsync("\n✓ 已接收「%s」发来的 %s（%s），保存在 %s\n", o.Peer.Name, fileSummary(o.Files), humanSize(o.Total), t.srv.configSnapshot().DownloadDir)
 			return
 		case StatusFailed:
-			t.printf("\n✗ 接收失败: %s\n", o.Error)
+			t.notifyAsync("\n✗ 接收失败: %s\n", o.Error)
 			return
-		case StatusRejected, StatusExpired:
+		case StatusRejected, StatusExpired, StatusCancelled:
 			return
 		}
 		select {
@@ -717,7 +739,7 @@ func splitShellArgs(line string) []string {
 
 // ---------- 进度条 ----------
 
-func (t *termUI) progress(label string, sent, total int64, speed int64) {
+func formatProgressLine(label string, sent, total int64, speed int64) string {
 	if total <= 0 {
 		total = 1
 	}
@@ -732,5 +754,9 @@ func (t *termUI) progress(label string, sent, total int64, speed int64) {
 	if speed > 0 {
 		sp = " " + humanSize(speed) + "/s"
 	}
-	t.printf("\r%s [%s] %5.1f%% %s/%s%s   ", label, bar, pct, humanSize(sent), humanSize(total), sp)
+	return fmt.Sprintf("\r%s [%s] %5.1f%% %s/%s%s   ", label, bar, pct, humanSize(sent), humanSize(total), sp)
+}
+
+func (t *termUI) progress(label string, sent, total int64, speed int64) {
+	t.printf("%s", formatProgressLine(label, sent, total, speed))
 }

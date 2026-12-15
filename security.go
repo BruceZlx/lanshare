@@ -44,6 +44,27 @@ func certSHA256Hex(rawDER []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func normalizeCertFP(fp string) string {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if !isValidCertFP(fp) {
+		return ""
+	}
+	return fp
+}
+
+func isValidCertFP(fp string) bool {
+	if len(fp) != 64 {
+		return false
+	}
+	for i := 0; i < len(fp); i++ {
+		c := fp[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func loadOrCreateIdentity(dir string) (*DeviceIdentity, error) {
 	if dir == "" {
 		return newEphemeralIdentity()
@@ -184,19 +205,30 @@ func constantTimeEqualStr(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// newP2PHTTPClient 构建强制 TLS 1.3 并校验对端证书指纹的 P2P HTTP 客户端。
+// newP2PHTTPClient 构建强制 TLS 1.3 并严格按预期证书指纹隔离连接池的 P2P HTTP 客户端。
+// - 指定 expectedFP 时：每个指纹使用独立的 Transport 池，握手阶段即完成校验，杜绝发包后才发现指纹不匹配。
+// - 未指定 expectedFP（如首次探测 /api/p2p/info）时：禁用 Keep-Alive，绝不将未钉扎连接放入共享池。
 func newP2PHTTPClient(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	if dialFn == nil {
 		d := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 		dialFn = d.DialContext
 	}
-	tr := &http.Transport{
+	return &http.Client{
+		Transport: &pinnedTransport{
+			dialFn:     dialFn,
+			unpinnedTr: buildPinnedHTTPTransport(dialFn, "", true),
+			byFP:       map[string]*http.Transport{},
+		},
+	}
+}
+
+func buildPinnedHTTPTransport(dialFn func(ctx context.Context, network, addr string) (net.Conn, error), expectedFP string, disableKeepAlives bool) *http.Transport {
+	return &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			rawConn, err := dialFn(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			expectedFP := expectedFPFromContext(ctx)
 			cfg := &tls.Config{
 				MinVersion:         tls.VersionTLS13,
 				InsecureSkipVerify: true, // 自签名 P2P 证书，在下方 VerifyPeerCertificate 中按 SHA-256 指纹校验
@@ -218,20 +250,46 @@ func newP2PHTTPClient(dialFn func(ctx context.Context, network, addr string) (ne
 			}
 			return tlsConn, nil
 		},
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 8,
+		DisableKeepAlives:   disableKeepAlives,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
 	}
-	return &http.Client{Transport: &pinnedTransport{base: tr}}
 }
 
 type pinnedTransport struct {
-	base *http.Transport
+	dialFn     func(ctx context.Context, network, addr string) (net.Conn, error)
+	unpinnedTr *http.Transport
+
+	mu   sync.Mutex
+	byFP map[string]*http.Transport
+}
+
+func (p *pinnedTransport) transportFor(expectedFP string) *http.Transport {
+	if expectedFP == "" {
+		return p.unpinnedTr
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if tr, ok := p.byFP[expectedFP]; ok {
+		return tr
+	}
+	if len(p.byFP) >= 64 {
+		for k, old := range p.byFP {
+			old.CloseIdleConnections()
+			delete(p.byFP, k)
+			break
+		}
+	}
+	tr := buildPinnedHTTPTransport(p.dialFn, expectedFP, false)
+	p.byFP[expectedFP] = tr
+	return tr
 }
 
 func (p *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	expectedFP := expectedFPFromContext(req.Context())
-	resp, err := p.base.RoundTrip(req)
+	tr := p.transportFor(expectedFP)
+	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}

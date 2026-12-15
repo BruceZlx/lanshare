@@ -5,13 +5,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -22,20 +22,57 @@ import (
 	"github.com/grandcat/zeroconf"
 )
 
+// EventBroker 向本机 Web UI 的 SSE 连接广播轻量变更通知（peers / offers / history / info）。
+type EventBroker struct {
+	mu   sync.Mutex
+	subs map[chan string]struct{}
+}
+
+func newEventBroker() *EventBroker {
+	return &EventBroker{subs: map[chan string]struct{}{}}
+}
+
+func (b *EventBroker) Subscribe() (chan string, func()) {
+	ch := make(chan string, 16)
+	b.mu.Lock()
+	b.subs[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		delete(b.subs, ch)
+		b.mu.Unlock()
+	}
+}
+
+func (b *EventBroker) Publish(kind string) {
+	b.mu.Lock()
+	for ch := range b.subs {
+		select {
+		case ch <- kind:
+		default:
+			// 队列已满说明客户端尚未消费前一条更新，跳过以避免阻塞服务端
+		}
+	}
+	b.mu.Unlock()
+}
+
 // Server 是每台设备上运行的本地服务：
 //   - localHandler: 仅限本机回环访问的 Web UI 与管理控制面（防局域网越权 / DNS Rebinding / CSRF）
 //   - p2pHandler:   强制 TLS 1.3 加密的局域网设备间数据与信令面（含证书指纹校验、可选口令与单次令牌）
 type Server struct {
-	cfg      *Config
-	version  string
-	identity *DeviceIdentity
-	pinLimit *pinLimiter
+	cfg       *Config
+	savedPort int // 配置文件里记录的默认端口（避免临时顺延端口污染配置）
+	version   string
+	identity  *DeviceIdentity
+	pinLimit  *pinLimiter
 
 	peers  *PeerStore
 	offers *OfferStore
 	hist   *History
+	events *EventBroker
 
-	client *http.Client // 设备间互访用的 TLS 1.3 HTTP 客户端
+	p2p    *P2PClient   // 设备间互访用的 TLS 1.3 客户端
+	client *http.Client // 指向 p2p.http（供测试与直连调用）
 
 	mdns   *zeroconf.Server
 	mdnsMu sync.Mutex
@@ -46,12 +83,19 @@ type Server struct {
 }
 
 func newServer(cfg *Config, version string, identity *DeviceIdentity) *Server {
+	return newServerWithDir(cfg, version, identity, "", cfg.Port)
+}
+
+func newServerWithDir(cfg *Config, version string, identity *DeviceIdentity, dataDir string, savedPort int) *Server {
 	if identity == nil {
 		var err error
 		identity, err = newEphemeralIdentity()
 		if err != nil {
 			panic("生成 TLS 身份证书失败: " + err.Error())
 		}
+	}
+	if savedPort <= 0 || savedPort > 65535 {
+		savedPort = cfg.Port
 	}
 	selfPeer := Peer{
 		ID:          cfg.ID,
@@ -63,17 +107,35 @@ func newServer(cfg *Config, version string, identity *DeviceIdentity) *Server {
 		ShortFP:     identity.ShortFP,
 		PinRequired: cfg.Pin != "",
 	}
+	p2p := newP2PClient(nil)
+	events := newEventBroker()
+	peers := NewPeerStoreWithDir(selfPeer, dataDir)
+	offers := NewOfferStore()
+	hist := NewHistoryWithDir(dataDir)
+
+	peers.SetOnChange(func() { events.Publish("peers") })
+	offers.SetOnChange(func() { events.Publish("offers") })
+	hist.SetOnChange(func() { events.Publish("history") })
+
 	return &Server{
-		cfg:      cfg,
-		version:  version,
-		identity: identity,
-		pinLimit: newPinLimiter(),
-		peers:    NewPeerStore(selfPeer),
-		offers:   NewOfferStore(),
-		hist:     NewHistory(),
-		client:   newP2PHTTPClient(nil),
-		done:     make(chan struct{}),
+		cfg:       cfg,
+		savedPort: savedPort,
+		version:   version,
+		identity:  identity,
+		pinLimit:  newPinLimiter(),
+		peers:     peers,
+		offers:    offers,
+		hist:      hist,
+		events:    events,
+		p2p:       p2p,
+		client:    p2p.http,
+		done:      make(chan struct{}),
 	}
+}
+
+func (s *Server) setP2PDialer(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	s.p2p = newP2PClient(dialFn)
+	s.client = s.p2p.http
 }
 
 func (s *Server) configSnapshot() Config {
@@ -91,8 +153,14 @@ func (s *Server) stop() {
 
 func goosArch() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
+// isCGNAT 判断是否为 RFC 6598 共享地址段（100.64.0.0/10，常见于 Tailscale / ZeroTier 等虚拟局域网）。
+func isCGNAT(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
 func isLanAddr(ip net.IP) bool {
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || isCGNAT(ip))
 }
 
 func requestRemoteIP(r *http.Request) net.IP {
@@ -140,6 +208,10 @@ func (s *Server) localGuard(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+				writeErr(w, http.StatusForbidden, "拒绝跨站请求")
+				return
+			}
 			if origin := r.Header.Get("Origin"); origin != "" && !isAllowedLocalOrigin(origin) {
 				writeErr(w, http.StatusForbidden, "拒绝跨站请求")
 				return
@@ -175,10 +247,14 @@ func (s *Server) localHandler() http.Handler {
 	static := http.FileServerFS(mustSub(webFS, "web"))
 	mux.Handle("GET /", noStore(static))
 
+	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/info", s.handleInfo)
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
+	mux.HandleFunc("POST /api/open", s.handleOpenPath)
+
 	mux.HandleFunc("GET /api/peers", s.handlePeers)
 	mux.HandleFunc("POST /api/peers/add", s.handlePeerAdd)
+	mux.HandleFunc("POST /api/peers/{id}/trust", s.handlePeerTrust)
 	mux.HandleFunc("DELETE /api/peers/{id}", s.handlePeerRemove)
 
 	mux.HandleFunc("POST /api/send/prepare", s.handleSendPrepare)
@@ -197,13 +273,14 @@ func (s *Server) localHandler() http.Handler {
 }
 
 // p2pHandler 仅暴露给局域网对端设备（强制 TLS 1.3）的最小化传输协议面。
-// 严禁在此暴露 /api/settings、/api/history、/api/offers、/api/send/* 或 Web UI。
+// 严禁在此暴露 /api/settings、/api/history、/api/offers、/api/send/*、/api/open 或 Web UI。
 func (s *Server) p2pHandler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/p2p/info", s.handleP2PInfo)
 	mux.HandleFunc("POST /api/p2p/offer", s.handleP2POffer)
 	mux.HandleFunc("GET /api/p2p/offer/{id}", s.handleP2POfferStatus)
+	mux.HandleFunc("POST /api/p2p/offer/{id}/cancel", s.handleP2POfferCancel)
 	mux.HandleFunc("POST /api/p2p/receive", s.handleP2PReceive)
 	mux.HandleFunc("POST /api/p2p/text", s.handleP2PTextReceive)
 
@@ -244,6 +321,43 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) boo
 		return false
 	}
 	return true
+}
+
+// ---------- 本机 SSE 实时事件流 ----------
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "不支持流式推送")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch, unsub := s.events.Subscribe()
+	defer unsub()
+
+	_, _ = fmt.Fprint(w, "event: ready\ndata: {}\n\n")
+	flusher.Flush()
+
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.done:
+			return
+		case kind := <-ch:
+			_, _ = fmt.Fprintf(w, "event: update\ndata: %q\n\n", kind)
+			flusher.Flush()
+		case <-ping.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 // ---------- 基础 API ----------
@@ -317,7 +431,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.cfg.Pin = pin
 	}
-	err := s.cfg.Save()
+	toSave := *s.cfg
+	toSave.Port = s.savedPort
+	err := toSave.Save()
 	name := s.cfg.Name
 	port := s.cfg.Port
 	dir := s.cfg.DownloadDir
@@ -331,6 +447,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.peers.UpdateSelf(name, port)
 	s.peers.UpdateSelfSecurity(s.identity.CertSHA256, pinEnabled)
+	s.events.Publish("info")
 	if announceChanged {
 		go func() {
 			if err := s.startAnnounce(); err != nil {
@@ -348,6 +465,84 @@ func osMkdirAll(dir string) error {
 		return fmt.Errorf("请使用绝对路径")
 	}
 	return os.MkdirAll(dir, 0o755)
+}
+
+// handleOpenPath 在系统文件管理器中打开接收目录或定位已接收的文件（严格限定在 DownloadDir 内）。
+func (s *Server) handleOpenPath(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req, 16<<10) {
+			return
+		}
+	}
+	baseDir := filepath.Clean(s.configSnapshot().DownloadDir)
+	target := strings.TrimSpace(req.Path)
+	if target == "" {
+		target = baseDir
+	} else {
+		target = filepath.Clean(target)
+	}
+	rel, err := filepath.Rel(baseDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		writeErr(w, http.StatusForbidden, "仅允许打开接收目录内的文件")
+		return
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		// 文件若已被移动/删除，回退打开其所在目录或接收根目录
+		if os.IsNotExist(err) {
+			parent := filepath.Dir(target)
+			if pRel, pErr := filepath.Rel(baseDir, parent); pErr == nil && pRel != ".." && !strings.HasPrefix(pRel, ".."+string(filepath.Separator)) {
+				if pSt, pStatErr := os.Stat(parent); pStatErr == nil && pSt.IsDir() {
+					target = parent
+					st = pSt
+					err = nil
+				}
+			}
+		}
+		if err != nil {
+			if err2 := os.MkdirAll(baseDir, 0o755); err2 == nil {
+				target = baseDir
+				st, err = os.Stat(baseDir)
+			}
+		}
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "文件或目录不存在")
+			return
+		}
+	}
+	if err := openInFileManager(target, !st.IsDir()); err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法打开文件管理器: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func openInFileManager(target string, revealFile bool) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		if revealFile {
+			cmd = exec.Command("open", "-R", target)
+		} else {
+			cmd = exec.Command("open", target)
+		}
+	case "windows":
+		if revealFile {
+			cmd = exec.Command("explorer", "/select,"+target)
+		} else {
+			cmd = exec.Command("explorer", target)
+		}
+	default:
+		dir := target
+		if revealFile {
+			dir = filepath.Dir(target)
+		}
+		cmd = exec.Command("xdg-open", dir)
+	}
+	return cmd.Start()
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
@@ -373,6 +568,23 @@ func (s *Server) handlePeerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	peer.Manual = true
 	s.peers.Upsert(peer)
+	if latest, ok := s.peers.Get(peer.ID); ok {
+		peer = latest
+		if !peer.CertFPChanged {
+			s.peers.MarkTrusted(peer.ID, peer.CertFP, peer.Name)
+			peer, _ = s.peers.Get(peer.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": peer})
+}
+
+func (s *Server) handlePeerTrust(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	peer, ok := s.peers.TrustPending(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "设备不存在或缺少证书指纹")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": peer})
 }
 
@@ -387,71 +599,7 @@ func (s *Server) handlePeerRemove(w http.ResponseWriter, r *http.Request) {
 
 // probeAddress 通过 TLS 1.3 访问 ip:port 的 /api/p2p/info，验证并钉扎对端证书指纹。
 func (s *Server) probeAddress(address string) (Peer, error) {
-	address = strings.TrimSpace(address)
-	address = strings.TrimPrefix(address, "http://")
-	address = strings.TrimPrefix(address, "https://")
-	address = strings.TrimRight(address, "/")
-	host, portStr, err := net.SplitHostPort(address)
-	if err != nil {
-		host = strings.Trim(address, "[]")
-		portStr = strconv.Itoa(defaultPort)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return Peer{}, fmt.Errorf("请输入 IP 地址，当前: %s", host)
-	}
-	if !isLanAddr(ip) {
-		return Peer{}, fmt.Errorf("仅允许连接局域网地址: %s", host)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
-		return Peer{}, fmt.Errorf("端口无效: %s", portStr)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	targetURL := "https://" + net.JoinHostPort(ip.String(), strconv.Itoa(port)) + "/api/p2p/info"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return Peer{}, err
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return Peer{}, fmt.Errorf("无法建立 TLS 1.3 连接 %s:%d（请确认对方已升级至支持加密的 LanShare）", host, port)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Peer{}, fmt.Errorf("对方返回 %d，可能不是新版 LanShare 服务", resp.StatusCode)
-	}
-	actualFP, err := verifyResponsePeerFP(resp, "")
-	if err != nil {
-		return Peer{}, err
-	}
-	var info struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		OS          string `json:"os"`
-		CertFP      string `json:"cert_fp"`
-		PinRequired bool   `json:"pin_required"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info); err != nil {
-		return Peer{}, fmt.Errorf("对方响应异常: %v", err)
-	}
-	if info.ID == "" {
-		return Peer{}, fmt.Errorf("对方响应异常：缺少设备 ID")
-	}
-	if info.CertFP != "" && !constantTimeEqualStr(strings.ToLower(info.CertFP), actualFP) {
-		return Peer{}, fmt.Errorf("对方声明的证书指纹与 TLS 握手证书不一致")
-	}
-	return Peer{
-		ID:          info.ID,
-		Name:        info.Name,
-		IP:          ip.String(),
-		Port:        port,
-		OS:          info.OS,
-		CertFP:      actualFP,
-		ShortFP:     formatShortFP(actualFP),
-		PinRequired: info.PinRequired,
-	}, nil
+	return s.p2p.Probe(context.Background(), address)
 }
 
 // maintainLoop 周期清理过期设备/传输单，并重探手动添加的设备。

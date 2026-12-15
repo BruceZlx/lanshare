@@ -125,7 +125,7 @@ func newSecureTestPair(t *testing.T, autoAccept bool, recvPin string) (sender, r
 			Pin:         pin,
 		}
 		srv := newServer(cfg, "test", ident)
-		srv.client = newP2PHTTPClient(dialPipe)
+		srv.setP2PDialer(dialPipe)
 
 		pl := newPipeListener(addr)
 		mu.Lock()
@@ -772,5 +772,306 @@ func TestExpireStaleActiveOffers(t *testing.T) {
 	}
 	if !store.Dismiss(off.ID) {
 		t.Fatalf("expected finished offer to be dismissable")
+	}
+}
+
+func TestCollectSendFilesTrailingSlashAndHome(t *testing.T) {
+	dir := t.TempDir()
+	photosDir := filepath.Join(dir, "photos")
+	if err := os.MkdirAll(filepath.Join(photosDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(photosDir, "sub", "a.jpg"), []byte("img"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 带尾部斜杠的目录必须保留顶层目录名 photos/
+	withSlash := photosDir + string(filepath.Separator)
+	files, total, err := collectSendFiles([]string{withSlash})
+	if err != nil {
+		t.Fatalf("collectSendFiles failed: %v", err)
+	}
+	if len(files) != 1 || total != 3 {
+		t.Fatalf("unexpected files/total: %+v %d", files, total)
+	}
+	if got := filepath.ToSlash(files[0].rel); got != "photos/sub/a.jpg" {
+		t.Fatalf("expected top-level folder preserved as photos/sub/a.jpg, got %q", got)
+	}
+
+	// 文件名以 ~ 开头（非 ~/）不应被误展开到 HOME
+	if got := expandHomePath("~backup.txt", "/home/test"); got != "~backup.txt" {
+		t.Fatalf("expected ~backup.txt untouched, got %q", got)
+	}
+	if got := expandHomePath("~/docs/a.txt", "/home/test"); got != filepath.Join("/home/test", "docs/a.txt") {
+		t.Fatalf("expected ~/docs/a.txt expanded, got %q", got)
+	}
+}
+
+func TestPinnedTransportNoPoolReuseAcrossFingerprints(t *testing.T) {
+	sender, recv, _ := newSecureTestPair(t, true, "secret-pin")
+
+	// 1. 先做一次无预期指纹的探测（类似 probeAddress），确认其不会把连接放进 pinned 池
+	p, err := sender.srv.p2p.Probe(context.Background(), recv.addr)
+	if err != nil || p.CertFP != recv.srv.identity.CertSHA256 {
+		t.Fatalf("probe failed: peer=%+v err=%v", p, err)
+	}
+
+	// 2. 紧接着以错误指纹发送带 PIN 的请求：必须在 TLS 握手阶段即阻断，绝不把 PIN 发给对端
+	wrongPeer := Peer{
+		ID:     "recv-1",
+		Name:   "RecvPC",
+		IP:     "127.0.0.1",
+		Port:   18613,
+		CertFP: strings.Repeat("a", 64),
+	}
+	_, err = sender.srv.p2p.SendText(context.Background(), wrongPeer, PeerSummary{ID: "sender-1", Name: "SenderMac"}, "top-secret", "secret-pin")
+	if err == nil {
+		t.Fatal("expected TLS pinning failure before sending request")
+	}
+	if len(recv.srv.offers.List()) != 0 {
+		t.Fatalf("expected 0 offers on receiver when pinned handshake failed, got %d", len(recv.srv.offers.List()))
+	}
+}
+
+func TestPeerStoreTOFUAndAntiSpoofing(t *testing.T) {
+	dataDir := t.TempDir()
+	fpA := strings.Repeat("a", 64)
+	fpEvil := strings.Repeat("e", 64)
+
+	self := Peer{ID: "self-1", Name: "Me", IP: "127.0.0.1", Port: 8612}
+	store := NewPeerStoreWithDir(self, dataDir)
+	store.Upsert(Peer{ID: "peer-1", Name: "Mac", IP: "192.168.1.10", Port: 8612, CertFP: fpA, Manual: true})
+	store.MarkTrusted("peer-1", fpA, "Mac")
+
+	// 1. 局域网伪造 UDP/mDNS 广播试图劫持手动设备的 IP 与指纹 -> 必须被忽略
+	store.UpsertDiscovery(Peer{ID: "peer-1", Name: "EvilMac", IP: "192.168.1.99", Port: 8612, CertFP: fpEvil})
+	got, ok := store.Get("peer-1")
+	if !ok || got.IP != "192.168.1.10" || got.CertFP != fpA {
+		t.Fatalf("spoofed discovery overwrote manual peer: %+v", got)
+	}
+
+	// 2. 重启后加载持久化 trusted_peers.json：收到同一设备 ID 的新指纹广播 -> 标记 CertFPChanged，不静默替换
+	store2 := NewPeerStoreWithDir(self, dataDir)
+	store2.UpsertDiscovery(Peer{ID: "peer-1", Name: "Mac", IP: "192.168.1.10", Port: 8612, CertFP: fpEvil})
+	got2, ok := store2.Get("peer-1")
+	if !ok || !got2.CertFPChanged || got2.CertFP != fpA || got2.PendingCertFP != fpEvil {
+		t.Fatalf("expected TOFU CertFPChanged flag, got %+v", got2)
+	}
+
+	// 3. 用户显式信任新指纹后恢复正常并持久化
+	trustedPeer, ok := store2.TrustPending("peer-1")
+	if !ok || trustedPeer.CertFPChanged || trustedPeer.CertFP != fpEvil {
+		t.Fatalf("expected TrustPending to accept new FP, got %+v", trustedPeer)
+	}
+}
+
+func TestReceiveOfferIntegrityAndPartCleanup(t *testing.T) {
+	sender, recv, localDo := newSecureTestPair(t, true, "")
+
+	// 1. 声明 5 字节文件，实际上传 100 字节 -> 拒绝且不留残留文件与 .part
+	prepBody, _ := json.Marshal(map[string]any{
+		"target": "recv-1",
+		"files":  []OfferFile{{Name: "tiny.txt", Size: 5}},
+	})
+	resp, err := localDo(sender, http.MethodPost, "/api/send/prepare", bytes.NewReader(prepBody), "application/json")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("prepare failed: err=%v resp=%v", err, resp)
+	}
+	var prep struct {
+		Offer string `json:"offer"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&prep)
+	resp.Body.Close()
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("files", "tiny.txt")
+	_, _ = fw.Write(bytes.Repeat([]byte("X"), 100))
+	_ = mw.Close()
+
+	trResp, err := localDo(sender, http.MethodPost,
+		"/api/send/transfer?offer="+url.QueryEscape(prep.Offer)+"&target=recv-1",
+		&buf, mw.FormDataContentType())
+	if err != nil {
+		t.Fatalf("transfer req err: %v", err)
+	}
+	trResp.Body.Close()
+	if trResp.StatusCode == http.StatusOK {
+		t.Fatal("expected oversized upload to be rejected")
+	}
+
+	entries, _ := os.ReadDir(recv.srv.configSnapshot().DownloadDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 residual files in download dir after failed upload, got %d", len(entries))
+	}
+
+	// 2. 上传未在 Offer 中声明的文件名 -> 拒绝
+	prepBody2, _ := json.Marshal(map[string]any{
+		"target": "recv-1",
+		"files":  []OfferFile{{Name: "approved.txt", Size: 5}},
+	})
+	resp2, _ := localDo(sender, http.MethodPost, "/api/send/prepare", bytes.NewReader(prepBody2), "application/json")
+	var prep2 struct {
+		Offer string `json:"offer"`
+	}
+	_ = json.NewDecoder(resp2.Body).Decode(&prep2)
+	resp2.Body.Close()
+
+	var buf2 bytes.Buffer
+	mw2 := multipart.NewWriter(&buf2)
+	fw2, _ := mw2.CreateFormFile("files", "evil.exe")
+	_, _ = fw2.Write([]byte("12345"))
+	_ = mw2.Close()
+
+	trResp2, _ := localDo(sender, http.MethodPost,
+		"/api/send/transfer?offer="+url.QueryEscape(prep2.Offer)+"&target=recv-1",
+		&buf2, mw2.FormDataContentType())
+	trResp2.Body.Close()
+	if trResp2.StatusCode == http.StatusOK {
+		t.Fatal("expected unapproved filename to be rejected")
+	}
+}
+
+func TestSenderCancelNotifiesReceiver(t *testing.T) {
+	sender, recv, _ := newSecureTestPair(t, false, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	from := PeerSummary{ID: "sender-1", Name: "SenderMac", OS: "darwin/arm64"}
+	peer, _ := sender.srv.peers.Get("recv-1")
+	resp, err := sender.srv.p2p.SendOffer(ctx, peer, from, []OfferFile{{Name: "a.txt", Size: 3}}, 3, "")
+	if err != nil || resp.Status != StatusPending {
+		t.Fatalf("SendOffer failed: resp=%+v err=%v", resp, err)
+	}
+
+	doneCh := make(chan string, 1)
+	go func() {
+		doneCh <- sender.srv.p2p.WaitDecision(ctx, sender.srv.done, peer, resp.ID, resp.Token, 10*time.Second)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	if st := <-doneCh; st != StatusCancelled {
+		t.Fatalf("expected sender status cancelled, got %q", st)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, ok := recv.srv.offers.Snapshot(resp.ID); ok && snap.Status == StatusCancelled {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	snap, _ := recv.srv.offers.Snapshot(resp.ID)
+	t.Fatalf("expected receiver offer to become cancelled, got %+v", snap)
+}
+
+func TestTermCopyTargetsPendingTextNotFile(t *testing.T) {
+	_, recv, _ := newSecureTestPair(t, false, "")
+	fileOff := recv.srv.offers.Create("in", PeerSummary{ID: "p1", Name: "P1"}, []OfferFile{{Name: "a.bin", Size: 10}}, 10, StatusPending)
+	textOff := recv.srv.offers.CreateText("in", PeerSummary{ID: "p1", Name: "P1"}, "hello text", StatusPending)
+
+	ui := &termUI{srv: recv.srv, noticed: map[string]bool{}, tracked: map[string]bool{}}
+	ui.cmdDecide(true, false, KindText)
+
+	fSnap, _ := recv.srv.offers.Snapshot(fileOff.ID)
+	tSnap, _ := recv.srv.offers.Snapshot(textOff.ID)
+	if fSnap.Status != StatusPending {
+		t.Fatalf("expected file offer to stay pending, got %q", fSnap.Status)
+	}
+	if tSnap.Status != StatusDone {
+		t.Fatalf("expected text offer to be accepted/done, got %q", tSnap.Status)
+	}
+}
+
+func TestSecFetchSiteCSRFAndOpenPathGuard(t *testing.T) {
+	sender, _, _ := newSecureTestPair(t, true, "")
+
+	// 1. Sec-Fetch-Site: cross-site 无 Origin 也必须被拦截
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18612/api/settings", strings.NewReader(`{"auto_accept":true}`))
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Host = "127.0.0.1:18612"
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	sender.srv.localHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site cross-site, got %d", rec.Code)
+	}
+
+	// 2. /api/open 禁止访问接收目录之外的任意系统路径
+	rec2 := httptest.NewRecorder()
+	openReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18612/api/open", strings.NewReader(`{"path":"/etc/passwd"}`))
+	openReq.RemoteAddr = "127.0.0.1:50000"
+	openReq.Host = "127.0.0.1:18612"
+	sender.srv.localHandler().ServeHTTP(rec2, openReq)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for /api/open outside download dir, got %d", rec2.Code)
+	}
+}
+
+func TestHistoryPersistenceAndDetectBinaryMode(t *testing.T) {
+	dir := t.TempDir()
+	h := NewHistoryWithDir(dir)
+	h.Add(HistoryEntry{Kind: KindText, Dir: "in", Peer: "Mac", Text: "saved msg", Total: 9, Status: StatusDone})
+
+	h2 := NewHistoryWithDir(dir)
+	list := h2.List()
+	if len(list) != 1 || list[0].Text != "saved msg" {
+		t.Fatalf("expected persisted history entry, got %+v", list)
+	}
+
+	cases := map[string]string{
+		"lanshare":                    "",
+		"/usr/local/bin/lanshare-term": "term",
+		"/usr/local/bin/lanshare-web":  "web",
+		"lanshare-term.exe":            "term",
+		"lanshare-web.exe":             "web",
+	}
+	for arg0, want := range cases {
+		if got := detectBinaryMode(arg0); got != want {
+			t.Fatalf("detectBinaryMode(%q)=%q, want %q", arg0, got, want)
+		}
+	}
+}
+
+func TestSSEEventsStream(t *testing.T) {
+	sender, _, localDo := newSecureTestPair(t, true, "")
+	resp, err := localDo(sender, http.MethodGet, "/api/events", nil, "")
+	if err != nil {
+		t.Fatalf("sse connect failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected content type: %s", resp.Header.Get("Content-Type"))
+	}
+
+	gotCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 512)
+		var out strings.Builder
+		for {
+			n, err := resp.Body.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+				if strings.Contains(out.String(), "event: update") {
+					gotCh <- out.String()
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	sender.srv.hist.Add(HistoryEntry{Kind: KindText, Dir: "out", Peer: "P", Text: "hi", Total: 2, Status: StatusDone})
+
+	select {
+	case data := <-gotCh:
+		if !strings.Contains(data, "event: ready") || !strings.Contains(data, "history") {
+			t.Fatalf("unexpected SSE payload: %q", data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE update event")
 	}
 }

@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// winNotifySem 限制 Windows 同时拉起的 PowerShell 通知进程数，避免高并发通知导致进程堆积。
+var winNotifySem = make(chan struct{}, 2)
+
 // sanitizeNotifyText 清洗通知文本中的控制字符，防止脚本注入或语法破坏。
 func sanitizeNotifyText(s string) string {
 	s = strings.Map(func(r rune) rune {
@@ -44,6 +47,12 @@ func notifyUser(title, msg string) {
 			log.Printf("[notify] %s: %s", title, msg)
 		}
 	case "windows":
+		select {
+		case winNotifySem <- struct{}{}:
+		default:
+			log.Printf("[notify] %s: %s", title, msg)
+			return
+		}
 		// 使用单引号字面量，避免 $var / ` 引起的 PowerShell 注入。
 		ps := fmt.Sprintf(`
 Add-Type -AssemblyName System.Windows.Forms
@@ -57,10 +66,21 @@ $n.Dispose()
 `, escapePowerShellSingle(title), escapePowerShellSingle(msg))
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", strings.TrimSpace(ps))
 		if err := cmd.Start(); err != nil {
+			<-winNotifySem
 			log.Printf("[notify] %s: %s", title, msg)
 		} else {
-			go func() { _ = cmd.Wait() }()
+			go func() {
+				defer func() { <-winNotifySem }()
+				_ = cmd.Wait()
+			}()
 		}
+	case "linux":
+		if commandExists("notify-send") {
+			if err := exec.Command("notify-send", "--app-name=LanShare", "--", title, msg).Run(); err == nil {
+				return
+			}
+		}
+		log.Printf("[notify] %s: %s", title, msg)
 	default:
 		log.Printf("[notify] %s: %s", title, msg)
 	}

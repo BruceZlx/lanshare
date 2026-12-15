@@ -39,25 +39,34 @@ func configDir() (string, error) {
 
 func loadConfig() (*Config, error) {
 	cfg := &Config{}
+	dirty := true
 	if dir, err := configDir(); err == nil {
 		if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
-			_ = json.Unmarshal(data, cfg)
+			if json.Unmarshal(data, cfg) == nil {
+				dirty = false
+			}
 		}
 	}
 	if cfg.ID == "" {
 		cfg.ID = randomID()
+		dirty = true
 	}
 	if cfg.Name == "" {
 		cfg.Name = defaultName()
+		dirty = true
 	}
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		cfg.Port = defaultPort
+		dirty = true
 	}
 	if cfg.DownloadDir == "" {
 		cfg.DownloadDir = defaultDownloadDir()
+		dirty = true
 	}
-	if err := cfg.Save(); err != nil {
-		return cfg, err
+	if dirty {
+		if err := cfg.Save(); err != nil {
+			return cfg, err
+		}
 	}
 	return cfg, nil
 }
@@ -67,38 +76,14 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(dir, "config.json")
-	tmp, err := os.CreateTemp(dir, "config-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		// Windows 上目标已存在时 Rename 可能失败，回退直接写入
-		_ = os.Remove(tmpPath)
-		return os.WriteFile(target, data, 0o644)
-	}
-	return nil
+	return writeFileAtomic(filepath.Join(dir, "config.json"), data, 0o600)
 }
 
 func defaultName() string {

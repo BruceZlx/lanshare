@@ -84,6 +84,9 @@ func (s *Server) handleEntry(e *zeroconf.ServiceEntry) {
 	}
 	ip := pickIPv4(e.AddrIPv4)
 	if ip == "" {
+		ip = pickIPv6(e.AddrIPv6)
+	}
+	if ip == "" {
 		return
 	}
 	name := tv["name"]
@@ -94,13 +97,13 @@ func (s *Server) handleEntry(e *zeroconf.ServiceEntry) {
 	if port <= 0 || port > 65535 {
 		port = defaultPort
 	}
-	s.peers.Upsert(Peer{
+	s.peers.UpsertDiscovery(Peer{
 		ID:          id,
 		Name:        name,
 		IP:          ip,
 		Port:        port,
 		OS:          tv["os"],
-		CertFP:      strings.ToLower(strings.TrimSpace(tv["fp"])),
+		CertFP:      normalizeCertFP(tv["fp"]),
 		PinRequired: tv["pin"] == "1",
 	})
 }
@@ -111,7 +114,7 @@ func pickIPv4(addrs []net.IP) string {
 	for _, a := range addrs {
 		s := a.String()
 		switch {
-		case a.IsPrivate():
+		case a.IsPrivate() || isCGNAT(a):
 			return s
 		case a.IsLoopback():
 			if fallback == "" {
@@ -122,8 +125,25 @@ func pickIPv4(addrs []net.IP) string {
 	if fallback != "" {
 		return fallback
 	}
-	if len(addrs) > 0 {
+	if len(addrs) > 0 && isLanAddr(addrs[0]) {
 		return addrs[0].String()
 	}
 	return ""
+}
+
+// pickIPv6 优先选择 ULA 私网 IPv6 地址，其次本地链路地址。
+func pickIPv6(addrs []net.IP) string {
+	var linkLocal string
+	for _, a := range addrs {
+		if a == nil || a.To4() != nil {
+			continue
+		}
+		if a.IsPrivate() {
+			return a.String()
+		}
+		if a.IsLinkLocalUnicast() && linkLocal == "" {
+			linkLocal = a.String()
+		}
+	}
+	return linkLocal
 }

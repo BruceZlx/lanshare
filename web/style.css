@@ -411,6 +411,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   flex: none;
 }
 .peer-role.is-self { color: var(--green); font-weight: 500; }
+.peer-role.is-warn { color: var(--amber); font-weight: 600; }
+.peer.fp-changed { border-left-color: var(--amber); }
+.peer-warn-bar {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  color: var(--amber);
+}
 .peer-sub {
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -711,7 +722,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .offer-status.pending { color: var(--amber); }
 .offer-status.accepted, .offer-status.receiving, .offer-status.sending { color: var(--accent); }
 .offer-status.done { color: var(--green); }
-.offer-status.rejected, .offer-status.failed, .offer-status.expired { color: var(--red); }
+.offer-status.rejected, .offer-status.failed, .offer-status.expired, .offer-status.cancelled { color: var(--red); }
 
 .offer-progress { grid-column: 1 / -1; }
 .offer-error {

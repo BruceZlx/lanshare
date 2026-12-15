@@ -9,7 +9,22 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Vet & Test (with race detector)
+        run: |
+          go vet ./...
+          go test -race -count=1 -v ./...
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -26,21 +41,7 @@ jobs:
         with:
           go-version: "stable"
 
-      - name: Build
-        shell: bash
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: |
-          VER="${GITHUB_REF_NAME#refs/tags/}"
-          [ "$VER" = "refs/heads/main" ] && VER="dev" || true
-          mkdir -p dist
-          if [ "$GOOS" = "windows" ]; then EXT=".exe"; else EXT=""; fi
-          go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o "dist/lanshare$EXT" .
-          go build -trimpath -ldflags "-s -w -X main.version=${VER} -X main.buildMode=term" -o "dist/lanshare-term$EXT" .
-          go build -trimpath -ldflags "-s -w -X main.version=${VER} -X main.buildMode=web" -o "dist/lanshare-web$EXT" .
-
-      - name: Package
+      - name: Build & Package
         shell: bash
         env:
           GOOS: ${{ matrix.goos }}
@@ -48,13 +49,17 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#refs/tags/}"
           [ -z "$VER" ] || [ "$VER" = "refs/heads/main" ] && VER="dev" || true
-          cd dist
+          mkdir -p dist
           if [ "$GOOS" = "windows" ]; then
-            zip -q "lanshare-$VER-$GOOS-$GOARCH.zip" lanshare.exe lanshare-term.exe lanshare-web.exe
-            rm lanshare.exe lanshare-term.exe lanshare-web.exe
+            go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o dist/lanshare.exe .
+            go build -trimpath -ldflags "-s -w -X main.version=${VER} -X main.buildMode=term" -o dist/lanshare-term.exe .
+            go build -trimpath -ldflags "-s -w -X main.version=${VER} -X main.buildMode=web" -o dist/lanshare-web.exe .
+            (cd dist && zip -q "lanshare-$VER-$GOOS-$GOARCH.zip" lanshare.exe lanshare-term.exe lanshare-web.exe && rm lanshare.exe lanshare-term.exe lanshare-web.exe)
           else
-            tar czf "lanshare-$VER-$GOOS-$GOARCH.tar.gz" lanshare lanshare-term lanshare-web
-            rm lanshare lanshare-term lanshare-web
+            go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o dist/lanshare .
+            ln -s lanshare dist/lanshare-term
+            ln -s lanshare dist/lanshare-web
+            (cd dist && tar czf "lanshare-$VER-$GOOS-$GOARCH.tar.gz" lanshare lanshare-term lanshare-web && rm lanshare lanshare-term lanshare-web)
           fi
 
       - uses: actions/upload-artifact@v4
@@ -71,6 +76,11 @@ jobs:
         with:
           merge-multiple: true
           path: dist
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum lanshare-* > checksums.txt
 
       - uses: softprops/action-gh-release@v2
         with:

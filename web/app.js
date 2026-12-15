@@ -29,7 +29,8 @@ const I18N = {
     securityFp: '本机 TLS 1.3 安全指纹（可在对端设备核对防中间人）',
     connect: '连接', connecting: '连接中…',
     manualHint: '未自动发现设备时，输入对方 IP:端口 连接',
-    deviceName: '设备名称', downloadDir: '文件保存目录',
+    deviceName: '设备名称', downloadDir: '文件保存目录', openDir: '打开目录', openFile: '定位文件',
+    fpChangedRole: '指纹变更', fpChangedWarn: (fp) => `新指纹 ${fp}，核对后可信任`, trustNewFp: '信任新指纹', fpTrusted: '已信任新指纹',
     autoAcceptTitle: '自动接收',
     autoAccept: '不弹窗确认，直接接收发来的文件与文本',
     save: '保存更改', copy: '复制', copyTextBtn: '复制文本', copied: '已复制', copyFail: '复制失败，请手动选中复制',
@@ -42,9 +43,9 @@ const I18N = {
     selfAddrHint: '本机局域网地址（用于其他设备手动连接）',
     noHistory: '暂无传输记录',
     noFiles: '请先选择要发送的文件',
-    preparing: '正在等待对方确认…', sendingNow: '正在发送…',
+    preparing: '正在等待对方确认…', sendingNow: '正在发送…', finalizing: '等待对方落盘确认…',
     rejected: '对方拒绝了本次传输', expired: '对方长时间未确认，已超时',
-    cancelled: '已取消发送',
+    cancelled: '已取消发送', cancelledShort: '已取消',
     sendOk: '发送成功', sendTextOk: '文本已发送', sendFail: '发送失败：',
     filesCount: (n) => `${n} 个文件`,
     queueSummary: (n, size) => `已选 ${n} 个文件 · 共 ${size}`,
@@ -87,7 +88,8 @@ const I18N = {
     securityFp: 'Device TLS 1.3 fingerprint (verify on peer to prevent MITM)',
     connect: 'Connect', connecting: 'Connecting…',
     manualHint: 'Can’t find a device? Enter peer IP:port to connect',
-    deviceName: 'Device name', downloadDir: 'Download directory',
+    deviceName: 'Device name', downloadDir: 'Download directory', openDir: 'Open folder', openFile: 'Reveal',
+    fpChangedRole: 'Fingerprint changed', fpChangedWarn: (fp) => `New FP ${fp}; verify before trusting`, trustNewFp: 'Trust new FP', fpTrusted: 'Trusted new fingerprint',
     autoAcceptTitle: 'Auto accept',
     autoAccept: 'Receive incoming files and text directly without prompting',
     save: 'Save changes', copy: 'Copy', copyTextBtn: 'Copy text', copied: 'Copied', copyFail: 'Copy failed, please copy manually',
@@ -100,9 +102,9 @@ const I18N = {
     selfAddrHint: 'Local network addresses for manual connection',
     noHistory: 'No transfers yet',
     noFiles: 'Choose files to send first',
-    preparing: 'Waiting for peer approval…', sendingNow: 'Sending…',
+    preparing: 'Waiting for peer approval…', sendingNow: 'Sending…', finalizing: 'Finalizing on peer…',
     rejected: 'The peer rejected this transfer', expired: 'The peer did not respond in time',
-    cancelled: 'Transfer cancelled',
+    cancelled: 'Transfer cancelled', cancelledShort: 'Cancelled',
     sendOk: 'Sent successfully', sendTextOk: 'Text sent', sendFail: 'Send failed: ',
     filesCount: (n) => `${n} file${n > 1 ? 's' : ''}`,
     queueSummary: (n, size) => `${n} file${n > 1 ? 's' : ''} · ${size}`,
@@ -275,10 +277,13 @@ function applyI18n() {
   updateSendButton();
 }
 
-/* ---------------- data polling ---------------- */
+/* ---------------- data polling & SSE ---------------- */
 let refreshInFlight = false;
 let refreshTimer = null;
 let historyTimer = null;
+let sseSource = null;
+let sseConnected = false;
+let sseRefreshDebounce = null;
 
 function setConnected(ok) {
   if (state.connected === ok) return;
@@ -324,9 +329,42 @@ async function refreshHistory() {
   } catch (_) { /* ignore */ }
 }
 
+function connectSSE() {
+  if (typeof EventSource === 'undefined') return;
+  if (sseSource) {
+    try { sseSource.close(); } catch (_) { /* ignore */ }
+  }
+  const es = new EventSource('/api/events');
+  sseSource = es;
+  es.addEventListener('ready', () => {
+    sseConnected = true;
+    setConnected(true);
+    schedulePoll();
+  });
+  es.addEventListener('update', (ev) => {
+    let kind = '';
+    try { kind = JSON.parse(ev.data); } catch (_) { kind = ev.data || ''; }
+    clearTimeout(sseRefreshDebounce);
+    sseRefreshDebounce = setTimeout(() => {
+      if (kind === 'history') {
+        refreshHistory();
+      } else {
+        refresh();
+        if (kind === 'offers') refreshHistory();
+      }
+    }, 60);
+  });
+  es.onerror = () => {
+    sseConnected = false;
+    schedulePoll();
+  };
+}
+
 function schedulePoll() {
   clearTimeout(refreshTimer);
-  const delay = document.hidden ? 5000 : 1800;
+  const delay = sseConnected
+    ? (document.hidden ? 25000 : 12000)
+    : (document.hidden ? 6000 : 2000);
   refreshTimer = setTimeout(async () => {
     await refresh();
     schedulePoll();
@@ -335,7 +373,9 @@ function schedulePoll() {
 
 function scheduleHistoryPoll() {
   clearTimeout(historyTimer);
-  const delay = document.hidden ? 12000 : 5000;
+  const delay = sseConnected
+    ? (document.hidden ? 45000 : 25000)
+    : (document.hidden ? 12000 : 5000);
   historyTimer = setTimeout(async () => {
     await refreshHistory();
     scheduleHistoryPoll();
@@ -358,7 +398,7 @@ function renderSelf() {
 }
 
 function getSelectedOnlinePeer() {
-  return state.peers.find((p) => p.id === state.selected && !p.self && p.online) || null;
+  return state.peers.find((p) => p.id === state.selected && !p.self && p.online && !p.cert_fp_changed) || null;
 }
 
 function renderPeers() {
@@ -379,9 +419,10 @@ function renderPeers() {
   const hasOthers = state.peers.some((p) => !p.self);
   for (const p of state.peers) {
     const el = document.createElement('div');
-    const isSel = state.selected === p.id && !p.self && p.online;
+    const isSel = state.selected === p.id && !p.self && p.online && !p.cert_fp_changed;
     el.className = 'peer' + (p.self ? ' self' : '') +
       (!p.self && !p.online ? ' offline' : '') +
+      (p.cert_fp_changed ? ' fp-changed' : '') +
       (isSel ? ' selected' : '');
     if (!p.self) {
       el.setAttribute('role', 'option');
@@ -390,11 +431,13 @@ function renderPeers() {
 
     const roles = [];
     if (p.self) roles.push(t('thisDevice'));
+    if (p.cert_fp_changed) roles.push(t('fpChangedRole'));
     if (p.pin_required) roles.push(t('pinRequiredRole'));
     if (!p.self && p.manual) roles.push(t('manual'));
     if (!p.self && !p.online) roles.push(t('offline'));
+    const roleClass = p.self ? ' is-self' : (p.cert_fp_changed ? ' is-warn' : '');
     const roleHtml = roles.length
-      ? `<span class="peer-role${p.self ? ' is-self' : ''}">${escapeHtml(roles.join(' · '))}</span>`
+      ? `<span class="peer-role${roleClass}">${escapeHtml(roles.join(' · '))}</span>`
       : '';
 
     const displayIP = (p.self && state.info && state.info.addrs && state.info.addrs.length)
@@ -403,6 +446,9 @@ function renderPeers() {
     const shortFp = p.short_fp || (p.self && state.info ? state.info.short_fp : '');
     const subParts = [osLabel(p.os), `${displayIP}:${p.port}`, shortFp].filter(Boolean).join(' · ');
     const bgStyle = p.self ? '' : ` style="background:${peerTone(p.id)}"`;
+    const warnHtml = p.cert_fp_changed
+      ? `<div class="peer-warn-bar"><span>${escapeHtml(t('fpChangedWarn', p.pending_short_fp || ''))}</span><button class="text-action" type="button" data-trust="${escapeHtml(p.id)}">${escapeHtml(t('trustNewFp'))}</button></div>`
+      : '';
     el.innerHTML = `
       <div class="avatar"${bgStyle}>${escapeHtml((p.name || '?')[0].toUpperCase())}</div>
       <div class="peer-info">
@@ -411,6 +457,7 @@ function renderPeers() {
           ${roleHtml}
         </div>
         <div class="peer-sub tabular">${escapeHtml(subParts)}</div>
+        ${warnHtml}
       </div>
       <div class="peer-actions">
         ${isSel ? '<span class="peer-check" aria-label="Selected">✓</span>' : ''}
@@ -418,12 +465,25 @@ function renderPeers() {
       </div>`;
     if (!p.self) {
       el.addEventListener('click', (e) => {
-        if (e.target.closest('.row-close')) return;
-        if (!p.online) return;
+        if (e.target.closest('.row-close') || e.target.closest('[data-trust]')) return;
+        if (!p.online || p.cert_fp_changed) return;
         state.selected = state.selected === p.id ? null : p.id;
         renderPeers();
         updateSendButton();
       });
+      const trustBtn = el.querySelector('[data-trust]');
+      if (trustBtn) {
+        trustBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          try {
+            await api(`/api/peers/${encodeURIComponent(p.id)}/trust`, { method: 'POST' });
+            toast(t('fpTrusted'), 'success');
+            refresh();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+      }
       const rmBtn = el.querySelector('.row-close');
       if (rmBtn) {
         rmBtn.addEventListener('click', async (e) => {
@@ -501,7 +561,7 @@ function updateSendButton() {
 
 const STATUS_I18N = {
   pending: 'waiting', accepted: 'accepted', receiving: 'receiving', sending: 'sending',
-  done: 'done', failed: 'failed', rejected: 'rejectedShort', expired: 'expiredShort',
+  done: 'done', failed: 'failed', rejected: 'rejectedShort', expired: 'expiredShort', cancelled: 'cancelledShort',
 };
 
 function offerSpeed(id, now, total) {
@@ -527,7 +587,7 @@ function flashCopied(btn, originalText) {
 function renderOffers() {
   const card = $('#incoming-card');
   const box = $('#offers');
-  const list = state.offers.filter((o) => o.dir === 'in' || o.status === 'sending');
+  const list = state.offers.filter((o) => o.dir === 'in' || (o.status === 'sending' && !state.xhr));
   const sig = state.lang + ':' + JSON.stringify(list.map((o) => [o.id, o.kind, o.status, o.received, o.error, (o.text || '').length]));
   const shouldBeVisible = list.length > 0;
   const isVisible = !card.classList.contains('hidden');
@@ -575,7 +635,7 @@ function renderOffers() {
       ? `<pre class="offer-text-box ${o.status === 'pending' ? 'pending-preview' : ''}">${escapeHtml(o.text)}</pre>`
       : '';
     const err = o.error ? `<div class="offer-error">${escapeHtml(o.error)}</div>` : '';
-    const canDismiss = ['done', 'failed', 'rejected', 'expired'].includes(o.status);
+    const canDismiss = ['done', 'failed', 'rejected', 'expired', 'cancelled'].includes(o.status);
     const el = document.createElement('div');
     el.className = 'offer' + (o.status === 'pending' ? ' is-pending' : '');
 
@@ -591,6 +651,8 @@ function renderOffers() {
         <button class="btn compact danger" type="button" data-act="reject">${escapeHtml(t('reject'))}</button>`;
     } else if (isText && o.status === 'done' && o.text) {
       sideActions = `<button class="btn compact ghost" type="button" data-act="copy">${escapeHtml(t('copyTextBtn'))}</button>`;
+    } else if (!isText && o.dir === 'in' && o.status === 'done' && files.length > 0) {
+      sideActions = `<button class="btn compact ghost" type="button" data-act="open">${escapeHtml(t('openFile'))}</button>`;
     }
 
     el.innerHTML = `
@@ -643,6 +705,16 @@ function renderOffers() {
           toast(t('copied'), 'success');
         } else {
           toast(t('copyFail'), 'error');
+        }
+      });
+    }
+    const openBtn = el.querySelector('[data-act=open]');
+    if (openBtn) {
+      openBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/open', { method: 'POST', body: JSON.stringify({ path: files[0].name || '' }) });
+        } catch (e) {
+          toast(e.message, 'error');
         }
       });
     }
@@ -705,13 +777,25 @@ function renderHistory() {
       const firstRaw = files[0] || '';
       const firstName = basename(firstRaw);
       const label = files.length <= 1 ? firstName : t('histMore', firstName, files.length);
+      const canOpen = h.dir === 'in' && h.status === 'done' && firstRaw;
       el.innerHTML = `
         <div class="hist-dir ${h.dir === 'in' ? 'in' : 'out'}" aria-hidden="true">${h.dir === 'in' ? '↓' : '↑'}</div>
         <div class="h-main">
           <div class="h-title" title="${escapeHtml(files.join('\n'))}">${escapeHtml(label)}</div>
           <div class="h-sub tabular">${escapeHtml(h.dir === 'in' ? t('from') : t('to'))} ${escapeHtml(h.peer)} · ${fmtSize(h.total)} · ${fmtTime(h.time)}</div>
         </div>
+        ${canOpen ? `<button class="text-action" type="button" data-hopen="1">${escapeHtml(t('openFile'))}</button>` : ''}
         <div class="h-status">${escapeHtml(t(STATUS_I18N[h.status] || h.status))}</div>`;
+      const openBtn = el.querySelector('[data-hopen]');
+      if (openBtn) {
+        openBtn.addEventListener('click', async () => {
+          try {
+            await api('/api/open', { method: 'POST', body: JSON.stringify({ path: firstRaw }) });
+          } catch (e) {
+            toast(e.message, 'error');
+          }
+        });
+      }
     }
     box.appendChild(el);
   }
@@ -950,7 +1034,11 @@ function upload(peer, offerId) {
       }
       lastT = now; lastLoaded = e.loaded;
       const pct = Math.min(100, (e.loaded / e.total) * 100);
-      showProgress(`${pct.toFixed(0)}% · ${fmtSize(e.loaded)} / ${fmtSize(e.total)}${speed ? ' · ' + fmtSpeed(speed) : ''}`, pct);
+      if (e.loaded >= e.total) {
+        showProgress(`100% · ${t('finalizing')}`, 100);
+      } else {
+        showProgress(`${pct.toFixed(0)}% · ${fmtSize(e.loaded)} / ${fmtSize(e.total)}${speed ? ' · ' + fmtSpeed(speed) : ''}`, pct);
+      }
     });
     const finish = (ok, msg) => {
       state.xhr = null;
@@ -1196,6 +1284,13 @@ function init() {
   $('#btn-set-x').addEventListener('click', () => dlg.close());
   $('#btn-set-save').addEventListener('click', saveSettings);
   $('#btn-clear-pin').addEventListener('click', clearPinSetting);
+  $('#btn-open-dir').addEventListener('click', async () => {
+    try {
+      await api('/api/open', { method: 'POST', body: JSON.stringify({ path: '' }) });
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
   const copyAddr = async () => {
@@ -1232,6 +1327,7 @@ function init() {
     }
   });
 
+  connectSSE();
   refresh().then(schedulePoll);
   refreshHistory().then(scheduleHistoryPoll);
 }

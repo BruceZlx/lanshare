@@ -100,9 +100,9 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 			if old, ok := s.peers.Get(p.ID); ok && old.IsOnline() {
 				continue
 			}
-			s.peers.Upsert(Peer{
+			s.peers.UpsertDiscovery(Peer{
 				ID: p.ID, Name: p.Name, IP: ip.String(), Port: p.Port, OS: p.OS,
-				CertFP: p.CertFP, PinRequired: p.PinRequired,
+				CertFP: normalizeCertFP(p.CertFP), PinRequired: p.PinRequired,
 			})
 		}
 	}
@@ -136,9 +136,9 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 				}
 			}
 			rememberUDP(pkt.ID, src)
-			s.peers.Upsert(Peer{
+			s.peers.UpsertDiscovery(Peer{
 				ID: pkt.ID, Name: pkt.Name, IP: src.IP.String(), Port: pkt.Port, OS: pkt.OS,
-				CertFP: pkt.CertFP, PinRequired: pkt.PinRequired,
+				CertFP: normalizeCertFP(pkt.CertFP), PinRequired: pkt.PinRequired,
 			})
 		}
 		applyPeers(pkt.ID, pkt.Peers)
@@ -161,7 +161,7 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 
 	sendBroadcast := func(pkt discoveryPacket) {
 		data, _ := json.Marshal(pkt)
-		for _, addr := range broadcastTargets(0) {
+		for _, addr := range broadcastTargets() {
 			_, _ = conn.WriteToUDP(data, addr)
 		}
 	}
@@ -205,12 +205,9 @@ func (s *Server) startUDPDiscovery(ctx context.Context) {
 }
 
 // broadcastTargets 汇总所有可用的广播目标地址。
-func broadcastTargets(selfUDPPort int) []*net.UDPAddr {
+func broadcastTargets() []*net.UDPAddr {
 	addrs := map[string]*net.UDPAddr{
 		fmt.Sprintf("255.255.255.255:%d", defaultPort): {IP: net.IPv4bcast, Port: defaultPort},
-	}
-	if selfUDPPort > 0 && selfUDPPort != defaultPort {
-		addrs["self-port"] = &net.UDPAddr{IP: net.IPv4bcast, Port: selfUDPPort}
 	}
 	ifaces, err := net.Interfaces()
 	if err == nil {
@@ -290,7 +287,7 @@ func udpProbePeers(ctx context.Context, wait time.Duration) []Peer {
 		}
 	}()
 
-	targets := broadcastTargets(0)
+	targets := broadcastTargets()
 	send := func() {
 		data, _ := json.Marshal(discoveryPacket{
 			Cmd: "discover", ID: "probe-" + randomID(),

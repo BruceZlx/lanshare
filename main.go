@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -62,11 +63,16 @@ func main() {
 		return
 	}
 	if mode == "" {
-		switch buildMode {
+		switch detectBinaryMode(os.Args[0]) {
 		case "term", "web":
-			mode = buildMode
+			mode = detectBinaryMode(os.Args[0])
 		default:
-			mode = askMode()
+			switch buildMode {
+			case "term", "web":
+				mode = buildMode
+			default:
+				mode = askMode()
+			}
 		}
 	}
 
@@ -74,6 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("读取配置失败: %v", err)
 	}
+	savedPort := cfg.Port
 	if *port > 0 {
 		cfg.Port = *port
 	}
@@ -92,17 +99,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化 TLS 身份证书失败: %v", err)
 	}
-	srv := newServer(cfg, version, identity)
+	srv := newServerWithDir(cfg, version, identity, cfgDir, savedPort)
 
 	ln, realPort, err := listenOn(cfg.Port)
 	if err != nil {
 		log.Fatalf("监听端口失败: %v", err)
 	}
 	if realPort != cfg.Port {
-		log.Printf("warn: 端口 %d 被占用，改用 %d", cfg.Port, realPort)
+		log.Printf("warn: 端口 %d 被占用，改用 %d（未改动配置文件中的默认端口）", cfg.Port, realPort)
 	}
 	cfg.Port = realPort
-	_ = cfg.Save()
 	srv.peers.UpdateSelf(cfg.Name, realPort)
 	srv.peers.UpdateSelfSecurity(identity.CertSHA256, cfg.Pin != "")
 
@@ -184,6 +190,20 @@ func main() {
 	shutdown()
 }
 
+// detectBinaryMode 根据可执行文件名/软链接名识别默认运行模式（支持单二进制软链瘦身）。
+func detectBinaryMode(arg0 string) string {
+	base := strings.ToLower(filepath.Base(arg0))
+	base = strings.TrimSuffix(base, ".exe")
+	switch {
+	case strings.HasSuffix(base, "-term") || strings.HasSuffix(base, "_term"):
+		return "term"
+	case strings.HasSuffix(base, "-web") || strings.HasSuffix(base, "_web"):
+		return "web"
+	default:
+		return ""
+	}
+}
+
 // askMode 在交互式终端里询问使用 Web 还是终端模式；非终端环境默认 Web。
 func askMode() string {
 	st, err := os.Stdin.Stat()
@@ -219,7 +239,7 @@ func listenOn(preferred int) (net.Listener, int, error) {
 }
 
 func lanIPs() []string {
-	var v4, v6 []string
+	var v4, cgnat, v6 []string
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
@@ -240,19 +260,25 @@ func lanIPs() []string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil || !ip.IsPrivate() {
+			if ip == nil {
 				continue
 			}
-			if ip.To4() != nil {
-				v4 = append(v4, ip.String())
-			} else {
-				v6 = append(v6, ip.String())
+			if ip.IsPrivate() {
+				if ip.To4() != nil {
+					v4 = append(v4, ip.String())
+				} else {
+					v6 = append(v6, ip.String())
+				}
+			} else if isCGNAT(ip) {
+				cgnat = append(cgnat, ip.String())
 			}
 		}
 	}
 	sort.Strings(v4)
+	sort.Strings(cgnat)
 	sort.Strings(v6)
-	return append(v4, v6...)
+	out := append(v4, cgnat...)
+	return append(out, v6...)
 }
 
 func localURLs(cfg *Config) string {

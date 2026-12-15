@@ -14,8 +14,9 @@ func copyToClipboard(text string) error {
 	case "darwin":
 		cmd = exec.Command("pbcopy")
 	case "windows":
-		// 使用 PowerShell Set-Clipboard 支持完整的 Unicode/中文文本（clip.exe 在非 UTF-8 代码页下可能乱码）
-		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())")
+		// 显式将 PowerShell stdin 编码设为无 BOM UTF-8，确保中文/Unicode 在 GBK 代码页的 Windows 上不乱码。
+		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+			"[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); Set-Clipboard -Value ([Console]::In.ReadToEnd())")
 	default:
 		switch {
 		case commandExists("wl-copy"):
